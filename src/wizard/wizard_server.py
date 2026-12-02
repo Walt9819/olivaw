@@ -77,6 +77,7 @@ else:
 from winspawn import CREATE_NEW_PROCESS_GROUP, quiet     # noqa: E402
 import intercom                                          # noqa: E402
 import teams                                             # noqa: E402
+import approvals                                         # noqa: E402
 import teams_advisor                                     # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))          # .../src/wizard
@@ -1580,7 +1581,34 @@ class Handler(BaseHTTPRequestHandler):
         # contact point she did not open herself: something OTHER than her can now make
         # her agent answer.
         if route == "intercom/status":
-            return intercom.status(install_dir=INSTALL_DIR)
+            st = intercom.status(install_dir=INSTALL_DIR)
+            st["approvals"] = approvals.pending(install_dir=INSTALL_DIR)
+            return st
+        # An agent asking the owner for permission. The console approves by id, because
+        # the console is the owner; Telegram needs the one-time code (see approvals.py).
+        if route == "approvals/list":
+            return {"ok": True, "pending": approvals.pending(install_dir=INSTALL_DIR),
+                    "recent": approvals.recent(20, install_dir=INSTALL_DIR)}
+        if route == "approvals/decide":
+            try:
+                r = approvals.decide(aid=str(body.get("id") or ""),
+                                     accept=bool(body.get("accept")),
+                                     always=bool(body.get("always")), via="olivaw",
+                                     install_dir=INSTALL_DIR)
+            except ValueError as e:
+                return {"ok": False, "detail": str(e)}
+            st = intercom.status(install_dir=INSTALL_DIR)
+            st["approvals"] = approvals.pending(install_dir=INSTALL_DIR)
+            st["decided"] = r
+            if r.get("always") or r.get("kind") == "link":
+                try:
+                    for _r in intercom.ensure_all(install_dir=INSTALL_DIR):
+                        if _r.get("changed"):
+                            prof = _r.get("profile") or "default"
+                            _queue_gateway_reload(None if prof == "default" else prof)
+                except Exception:  # noqa: BLE001
+                    pass
+            return st
         if route == "intercom/save":
             return self._intercom_save(body)
         if route == "intercom/thread":
@@ -1592,7 +1620,8 @@ class Handler(BaseHTTPRequestHandler):
         # permission, and a stale picture of a permission is the one thing it must not be.
         if route in ("teams/adopt", "teams/link", "teams/unlink", "teams/card",
                      "teams/decide", "teams/name", "teams/apply",
-                     "teams/group", "teams/ungroup", "teams/assign"):
+                     "teams/group", "teams/ungroup", "teams/assign",
+                     "teams/autonomy_all"):
             return self._teams(route[len("teams/"):], body)
 
         # Asking the main agent for a proposal is the one team route that does NOT write,
@@ -1674,7 +1703,11 @@ class Handler(BaseHTTPRequestHandler):
                 hours=(hours if isinstance(hours, dict) else
                        (None if hours is None else {})),
                 enabled=body.get("enabled"), direction=bool(body.get("direction")),
+                autonomous=(None if body.get("autonomous") is None
+                            else bool(body.get("autonomous"))),
                 install_dir=INSTALL_DIR)
+        elif what == "autonomy_all":
+            wrote = teams.set_all_autonomous(bool(body.get("on")), install_dir=INSTALL_DIR)
         elif what == "group":
             # Create or rename. `roster` travels so a legacy machine can adopt its live
             # mesh in the same write - see teams.set_team for why that is not optional.

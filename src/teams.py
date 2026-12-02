@@ -257,7 +257,11 @@ def _clean_link(ln):
     out = {"from": frm, "to": to, "both": bool(ln.get("both")),
            "why": _clip(ln.get("why"), MAX_WHY),
            "why_back": _clip(ln.get("why_back"), MAX_WHY),
-           "enabled": ln.get("enabled", True) is not False}
+           "enabled": ln.get("enabled", True) is not False,
+           # The owner's switch "actúan sin pedirme permiso". Off unless she turned it
+           # on: a peer's request on an ordinary link is information, on this one it is
+           # an errand the owner has already approved. See intercom.frame().
+           "autonomous": ln.get("autonomous") is True}
     for key in ("max_turns", "hourly_limit"):
         v = ln.get(key)
         try:
@@ -415,6 +419,33 @@ def allows(frm, to, install_dir=None, now=None):
     return True, ""
 
 
+def autonomous(frm, to, install_dir=None):
+    """Has the owner said this pair may act on each other's requests without asking her?
+
+    Only an explicit, enabled link counts. A machine with no map (legacy) is NOT
+    autonomous: "everyone may talk" was never "everyone may act for me", and reading it
+    that way would hand every install that never opened the map a decision its owner
+    did not take.
+    """
+    status, data = read(install_dir)
+    if status != OK:
+        return False
+    ln = link_between(data, frm, to)
+    return bool(ln and ln.get("enabled") and ln.get("autonomous"))
+
+
+def set_all_autonomous(on=True, install_dir=None):
+    """The owner's "todos mis enlaces actúan sin preguntarme", in one write."""
+    status, data = _require_configured(install_dir)
+    if status == LEGACY:
+        raise ValueError("Este equipo todavía no tiene mapa. Adóptalo primero.")
+    for ln in data["links"]:
+        ln["autonomous"] = bool(on)
+    res = save(data, install_dir)
+    res["links"] = len(data["links"])
+    return res
+
+
 def limits_for(frm, to, install_dir=None):
     """Per-link caps, when the owner set any. {} means 'use the global ones'."""
     status, data = read(install_dir)
@@ -438,7 +469,7 @@ def neighbours(slug, roster=None, install_dir=None):
     if status == BROKEN:
         return out
     if status == LEGACY:
-        targets = [(s, "", None) for s in names if s != slug]
+        targets = [(s, "", None, False) for s in names if s != slug]
     else:
         targets = []
         for ln in data.get("links") or []:
@@ -447,11 +478,13 @@ def neighbours(slug, roster=None, install_dir=None):
             # why_for(), not ln["why"]: on a two-way link the agent at the far end gets
             # the sentence written for IT, which is the whole point of why_back.
             if ln["from"] == slug:
-                targets.append((ln["to"], why_for(ln, slug), ln["hours"]))
+                targets.append((ln["to"], why_for(ln, slug), ln["hours"],
+                                ln.get("autonomous", False)))
             elif ln["both"] and ln["to"] == slug:
-                targets.append((ln["from"], why_for(ln, slug), ln["hours"]))
+                targets.append((ln["from"], why_for(ln, slug), ln["hours"],
+                                ln.get("autonomous", False)))
     seen = set()
-    for target, why, hours in targets:
+    for target, why, hours, auto in targets:
         if target in seen:
             continue
         seen.add(target)
@@ -465,7 +498,7 @@ def neighbours(slug, roster=None, install_dir=None):
                     "role": card.get("role", ""),
                     "description": card.get("description", ""),
                     "never": card.get("never", ""),
-                    "why": why, "hours": hours,
+                    "why": why, "hours": hours, "autonomous": bool(auto),
                     "team": (grp or {}).get("id", ""),
                     "team_name": (grp or {}).get("name", ""),
                     "known": bool(a)})
@@ -549,7 +582,7 @@ def set_card(slug, role=None, description=None, never=None, roster=None,
 
 def set_link(frm, to, why=None, why_back=None, both=None, max_turns=None,
              hourly_limit=None, hours=None, enabled=None, direction=False,
-             install_dir=None):
+             autonomous=None, install_dir=None):
     """Create or edit a link. The caller decides whether this is owner-authorised.
 
     The contract is fixed and orientation-free: `why` always means "frm -> to" and
@@ -612,6 +645,8 @@ def set_link(frm, to, why=None, why_back=None, both=None, max_turns=None,
         existing["both"] = bool(both)
     if enabled is not None:
         existing["enabled"] = bool(enabled)
+    if autonomous is not None:
+        existing["autonomous"] = bool(autonomous)
     for key, val in (("max_turns", max_turns), ("hourly_limit", hourly_limit)):
         if val is not None:
             try:

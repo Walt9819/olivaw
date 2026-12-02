@@ -3166,6 +3166,9 @@
       '<div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">' +
       '<label class="small"><input type="checkbox" id="lkOn"' +
         (ln.enabled ? " checked" : "") + "> Activo</label>" +
+      '<label class="small" title="Lo que uno le pida al otro lo hace sin pedirte ' +
+        'permiso"><input type="checkbox" id="lkAuto"' +
+        (ln.autonomous ? " checked" : "") + "> ⚡ Actúan sin pedirme permiso</label>" +
       '<label class="small"><input type="checkbox" id="lkHOn"' +
         (ln.hours ? " checked" : "") + "> Sólo a ciertas horas</label>" +
       '<span class="small" id="lkHWrap"' + (ln.hours ? "" : ' style="display:none"') + '>' +
@@ -3493,8 +3496,30 @@
     }
     el("teamWarn").innerHTML = warn;
 
-    // ── an agent asking for a link it does not have ─────────────────────────
-    el("teamPend").innerHTML = (t.pending || []).length
+    // ── an agent asking the owner for permission (approvals.py) ─────────────
+    // Kept across repaints: only intercom/status carries the list, and a teams/* save
+    // answering without it must not make a pending question vanish from the screen.
+    if (st && st.approvals) TEAM.approvals = st.approvals;
+    var asks = (TEAM.approvals || []).filter(function (a) { return a.kind !== "link"; });
+    var asksHtml = asks.length
+      ? '<div class="callout"><b>🔐 Tus agentes te piden permiso</b>' +
+        asks.map(function (a) {
+          return '<div class="tmpend"><div class="grow"><b>' + esc(a.agent_name || a.agent) +
+            "</b> quiere: " + esc(a.what) +
+            (a.why ? '<div class="small muted">Por qué: ' + esc(a.why) + "</div>" : "") +
+            (a.peer ? '<div class="small muted">Se lo pidió ' +
+              esc(a.peer_name || a.peer) + "</div>" : "") +
+            '</div><div class="row" style="gap:6px;flex-wrap:wrap">' +
+            '<button class="btn btn-primary btn-sm apYes" data-id="' + esc(a.id) +
+              '">Aprobar</button>' +
+            (a.peer ? '<button class="btn btn-soft btn-sm apAlways" data-id="' +
+              esc(a.id) + '" title="Aprueba esto y marca el enlace entre los dos como ' +
+              'sin pedir permiso">Aprobar y no volver a preguntar</button>' : "") +
+            '<button class="btn btn-soft btn-sm apNo" data-id="' + esc(a.id) +
+              '">Rechazar</button></div></div>';
+        }).join("") + "</div>"
+      : "";
+    el("teamPend").innerHTML = asksHtml + ((t.pending || []).length
       ? '<div class="callout"><b>Te piden permiso</b>' + (t.pending || []).map(function (p) {
           return '<div class="tmpend"><div class="grow"><b>' + esc(p.from_name) +
             "</b> quiere poder preguntarle a <b>" + esc(p.to_name) + "</b>" +
@@ -3507,7 +3532,7 @@
             '<button class="btn btn-soft btn-sm tmNo" data-f="' + esc(p.from) +
               '" data-t="' + esc(p.to) + '">No</button></div></div>';
         }).join("") + "</div>"
-      : "";
+      : "");
 
     // ── the picture ─────────────────────────────────────────────────────────
     if (ags.length < 2) {
@@ -3563,6 +3588,7 @@
       lh = '<div class="tmlist">' + (t.links || []).map(function (ln, i) {
         var tags = [];
         if (!ln.enabled) tags.push("en pausa");
+        if (ln.autonomous) tags.push("⚡ sin pedir permiso");
         if (ln.hours) tags.push(tmHours(ln.hours));
         if (ln.max_turns) tags.push(ln.max_turns + " turnos");
         if (ln.hourly_limit) tags.push(ln.hourly_limit + "/hora");
@@ -3594,6 +3620,17 @@
           "</div>" +
           (TEAM.edit === i ? tmLinkForm(ln, ags) : "");
       }).join("") + "</div>";
+    }
+    if (t.configured && (t.links || []).length) {
+      var nAuto = (t.links || []).filter(function (ln) { return ln.autonomous; }).length;
+      lh += '<div class="row small" style="margin-top:10px;gap:8px;align-items:center;' +
+        'flex-wrap:wrap"><span class="muted">⚡ Sin pedir permiso: ' + nAuto + " de " +
+        (t.links || []).length + " enlaces.</span>" +
+        (nAuto < (t.links || []).length
+          ? '<button class="btn btn-soft btn-sm" id="tmAutoAll">Todos sin pedir permiso' +
+            "</button>" : "") +
+        (nAuto ? '<button class="btn btn-soft btn-sm" id="tmAutoNone">Que todos me ' +
+            "pregunten</button>" : "") + "</div>";
     }
     if (t.configured && ags.length > 1) {
       lh += TEAM.adding
@@ -3845,6 +3882,7 @@
         from: from, to: to, direction: rev,
         why: rev ? w2 : w1, why_back: rev ? w1 : w2, both: dir === "both",
         enabled: el("lkOn").checked,
+        autonomous: el("lkAuto") ? el("lkAuto").checked : undefined,
         max_turns: parseInt(el("lkTurns").value, 10) || 0,
         hourly_limit: parseInt(el("lkHour").value, 10) || 0,
         hours: hOn ? { from: parseInt(el("lkH1").value, 10) || 0,
@@ -3877,6 +3915,19 @@
                        description: el("cdDesc").value, never: el("cdNever").value },
                "teams/card");
     };
+    if (el("tmAutoAll")) el("tmAutoAll").onclick = function () {
+      teamSave(this, { on: true }, "teams/autonomy_all");
+    };
+    if (el("tmAutoNone")) el("tmAutoNone").onclick = function () {
+      teamSave(this, { on: false }, "teams/autonomy_all");
+    };
+    function apDecide(b, accept, always) {
+      teamSave(b, { id: b.getAttribute("data-id"), accept: accept, always: always },
+               "approvals/decide");
+    }
+    each(".apYes", function (b) { b.onclick = function () { apDecide(b, true, false); }; });
+    each(".apAlways", function (b) { b.onclick = function () { apDecide(b, true, true); }; });
+    each(".apNo", function (b) { b.onclick = function () { apDecide(b, false, false); }; });
     each(".tmYes", function (b) {
       b.onclick = function () {
         teamSave(b, { from: b.getAttribute("data-f"), to: b.getAttribute("data-t"),
