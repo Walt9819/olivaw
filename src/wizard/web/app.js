@@ -351,7 +351,7 @@
     { id: "gasto", scope: "agent", icon: "⏱️", label: "Conversación y gasto",
       blurb: "Cada cuánto empieza de cero",
       title: "Cuánto dura cada conversación",
-      render: function () { return unfold(secPolicy()); } },
+      render: function () { return unfold(secPolicy()) + secGrouping(); } },
     { id: "recuerdos", scope: "agent", icon: "🗂️", label: "Recordar conversaciones",
       blurb: "Que retome un hilo anterior",
       title: "Que recuerde y retome lo hablado",
@@ -2376,6 +2376,59 @@
   // Conversation lifetime. First, and open by default, because it is the single
   // biggest driver of what the agent costs to run — and Hermes' own default is the
   // expensive one: never restart, summarise at half a million tokens.
+  // ── messages sent in a row ────────────────────────────────────────────────
+  // People write in bursts. Without this the first of three messages starts a task on its
+  // own, the second arrives mid-task and kills it, and Telegram says "⚡ Interrupting
+  // current task" in English. Two halves, both set from here: a quiet window before the
+  // agent starts (the Olivaw plugin), and "join, don't interrupt" while it works (Hermes'
+  // steer mode). See wizard/olivaw_plugin.py.
+  function secGrouping() {
+    return '<details open style="margin-top:14px"><summary>💬 Mensajes seguidos</summary>' +
+      '<p class="small muted">Cuando le escribes varios mensajes seguidos, <b>espera a que ' +
+      'termines</b> y los toma como uno solo. Si ya está trabajando, lo que le mandas ' +
+      '<b>se suma a la tarea en curso</b>: no la interrumpe ni te contesta «Interrupting ' +
+      'current task».</p>' +
+      '<div id="grpBox"><span class="muted small">Comprobando…</span></div></details>';
+  }
+
+  function grpPaint(st) {
+    var box = el("grpBox");
+    if (!box) return;
+    var on = !!st.grouping, secs = st.group_seconds || 12;
+    box.innerHTML =
+      '<label class="row" style="gap:8px;align-items:center;margin:4px 0 10px">' +
+      '<input type="checkbox" id="grpOn"' + (on ? " checked" : "") + '> ' +
+      '<span>Juntar los mensajes que le mando seguidos</span></label>' +
+      '<label class="field"><span class="lab">Segundos de espera después de tu último ' +
+      'mensaje <span class="hint">3–60</span></span>' +
+      '<input type="number" id="grpSecs" min="3" max="60" step="1" value="' + esc(secs) + '"' +
+      (on ? "" : " disabled") + '></label>' +
+      '<div class="small muted" style="margin:2px 0 10px">La espera aplica en Telegram. ' +
+      'Lo de no interrumpir aplica en todos sus canales.</div>' +
+      ((st.hermes_pending || []).length ? '<div class="callout small" style="margin-bottom:10px">' +
+        'Guardado; se activa en cuanto el agente esté libre.</div>' : '') +
+      '<div class="row"><button class="btn btn-primary btn-sm" id="grpSave">Guardar</button>' +
+      '<span class="pill" id="grpPill" style="display:none"></span></div>';
+    var cb = el("grpOn"), n = el("grpSecs");
+    if (cb && n) cb.onchange = function () { n.disabled = !cb.checked; };
+    var save = el("grpSave"), pill = el("grpPill");
+    if (save) save.onclick = function () {
+      var secsNow = cb && cb.checked ? (parseInt(n.value, 10) || 12) : 0;
+      pill.style.display = "inline-flex";
+      runTest(save, pill, function () {
+        return api("grouping/set", { profile: targetProfile(), seconds: secsNow });
+      }, "Guardando…").then(function () { loadGrouping(); });
+    };
+  }
+
+  function loadGrouping() {
+    if (!el("grpBox")) return;
+    api("grouping/get", { profile: targetProfile() }).then(function (st) {
+      if (st && st.ok) grpPaint(st);
+      else el("grpBox").innerHTML = '<span class="muted small">No pude leer este ajuste.</span>';
+    }).catch(function () {});
+  }
+
   function secPolicy() {
     return '' +
       '<details open><summary>⏱️ Duración de la conversación <span class="chip">gasto</span></summary>' +
@@ -4691,6 +4744,7 @@
       });
     };
     wireEscalation();
+    loadGrouping();
   }
 
   function waStateRow(n) {
@@ -5970,6 +6024,7 @@
     if (el("polPresets")) loadPol();
 
     wireEscalation();
+    loadGrouping();
 
     // Google Workspace (Gmail platform + Google Chat)
     var gwPill = el("gwPill"), gp = el("gwProv");

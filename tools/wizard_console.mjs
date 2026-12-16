@@ -1194,6 +1194,52 @@ console.log("\n=== a channel that stopped can be diagnosed and reconnected from 
   await new Promise((r) => setTimeout(r, 0));
 }
 
+// ── messages sent in a row ─────────────────────────────────────────────────────
+// Three short messages typed a few seconds apart are one thought. The agent used to start
+// on the first, get interrupted by the second, and say "⚡ Interrupting current task".
+console.log("\n=== messages sent in a row: the setting is on the agent's own page ===");
+{
+  CANNED["grouping/get"] = { ok: true, grouping: true, group_seconds: 12,
+                             hermes_pending: [], installed: true, enabled: true };
+  CANNED["grouping/set"] = { ok: true, restart: true, seconds: 20,
+                             detail: "Listo. Lo aplica en cuanto el agente esté libre." };
+  CALLS.length = 0;
+  OL.goSec("gasto", "daneel");
+  await new Promise((r) => setTimeout(r, 0));
+  const asked = CALLS.filter((c) => c.route === "grouping/get");
+  ok("the page asks for THIS agent's setting",
+     asked.length === 1 && asked[0].body.profile === "daneel", JSON.stringify(asked));
+  const box = htmlOf("grpBox");
+  ok("it says it is on, with its window", /id="grpOn" checked/.test(box) &&
+     /id="grpSecs"[^>]*value="12"/.test(box), box);
+  ok("and says plainly where the wait applies", /aplica en Telegram/.test(box), box);
+
+  // The stub DOM does not derive `checked` from markup for id lookups (a browser does);
+  // the assertion above already proved the markup says checked.
+  getEl("grpOn").checked = true;
+  getEl("grpSecs").value = "20";
+  CALLS.length = 0;
+  getEl("grpSave").onclick.call(getEl("grpSave"));
+  await new Promise((r) => setTimeout(r, 0));
+  const saved = CALLS.filter((c) => c.route === "grouping/set");
+  ok("saving sends the new window for this agent",
+     saved.length === 1 && saved[0].body.seconds === 20 && saved[0].body.profile === "daneel",
+     JSON.stringify(saved));
+
+  // Off is a 0, not a missing field: the server must be told to undo steer mode too.
+  OL.goSec("gasto", "daneel");
+  await new Promise((r) => setTimeout(r, 0));
+  getEl("grpOn").checked = false;
+  CALLS.length = 0;
+  getEl("grpSave").onclick.call(getEl("grpSave"));
+  await new Promise((r) => setTimeout(r, 0));
+  const off = CALLS.filter((c) => c.route === "grouping/set");
+  ok("switching it off sends seconds: 0", off.length === 1 && off[0].body.seconds === 0,
+     JSON.stringify(off));
+  delete CANNED["grouping/get"];
+  delete CANNED["grouping/set"];
+}
+
 console.log("\n=== WhatsApp is a page you manage, with every number's state on it ===");
 CALLS.length = 0;
 OL.goSec("whatsapp", "daneel");

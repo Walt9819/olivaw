@@ -84,6 +84,10 @@ try:
 except Exception:  # noqa: BLE001
     _numbers = None
 try:
+    from wizard import olivaw_plugin as _oplug
+except Exception:  # noqa: BLE001
+    _oplug = None
+try:
     from wizard import session_health as _session
 except Exception:  # noqa: BLE001
     _session = None
@@ -1495,6 +1499,33 @@ def _ensure_display_policy():
                 f"{r.get('detail') or ', '.join(r.get('failed') or [])}")
 
 
+def _ensure_olivaw_plugin():
+    """Olivaw's own plugin in every agent's Hermes, and the busy mode it relies on.
+
+    Today that is message grouping: three messages typed in a row become one, and a
+    follow-up sent while the agent works joins the task instead of interrupting it. Every
+    existing agent gets it on the first pass after this update - on by default, twelve
+    seconds, changeable per agent in the console.
+
+    The plugin lives in each profile's own data directory, so `hermes update` never removes
+    it; this only rewrites it when Olivaw ships a new version. The gateway loads plugins
+    and reads its busy mode at boot, so a change waits for the agent to be free and then
+    restarts that one gateway - never mid-reply.
+    """
+    if not _oplug:
+        return
+    try:
+        results = _oplug.ensure_all(agents=_load_extra_agents(), log=log)
+    except Exception as e:  # noqa: BLE001
+        log(f"olivaw plugin: check failed: {e}")
+        return
+    for r in results:
+        if r.get("restart"):
+            _skill_needs_reload(r["profile"], "olivaw plugin")
+        elif not r.get("ok"):
+            log(f"olivaw plugin: {r['profile']} is not fully set up: {r.get('detail', '')}")
+
+
 def _ensure_browser_skill():
     """Tell every agent it can browse. Never changes which browser it drives.
 
@@ -1736,6 +1767,7 @@ def main():
     # silencing is what keeps its first customer message from showing internal work.
     _ensure_numbers()
     _ensure_display_policy()
+    _ensure_olivaw_plugin()
     _ensure_context_policy()
     _ensure_cron_patch()
     _ensure_browser_skill()
@@ -1817,6 +1849,9 @@ def main():
                 # still is.
                 _ensure_whatsapp()
                 _ensure_cron_patch()
+                # an agent created since the supervisor started gets it here, within the
+                # hour; for one that already has it this is a few file reads.
+                _ensure_olivaw_plugin()
                 _ensure_browser_labels(stamp=True)
         except Exception as e:
             log(f"supervisor loop error: {e}")

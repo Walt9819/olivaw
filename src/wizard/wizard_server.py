@@ -47,6 +47,7 @@ if __package__ in (None, ""):
                         channels, checks,
                         config_writer, browser_label, connections, context_policy,
                         cron_patch, cronjobs, hermes_ctl, image_setup, numbers, obsidian,
+                        olivaw_plugin,
                         pairing, proposals, providers, relay_client, remote, renaming,
                         rescue, selfcare, session_health, talk, talk_access, talk_turns,
                         telegram_health,
@@ -60,7 +61,8 @@ else:
     from . import (agent_info, agents_registry, avatars, browser_setup,
                    channels, checks,
                    config_writer, browser_label, connections, context_policy, cron_patch,
-                   cronjobs, hermes_ctl, image_setup, numbers, obsidian, pairing,
+                   cronjobs, hermes_ctl, image_setup, numbers, obsidian, olivaw_plugin,
+                   pairing,
                    proposals, providers, relay_client, remote, renaming, rescue,
                    selfcare, session_health, talk, talk_access, talk_turns,
                    telegram_health, telegram_setup,
@@ -1177,6 +1179,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._policy_get(_target_profile(body))
         if route == "policy/save":
             return self._policy_save(body)
+
+        # Messages sent in a row become one. The window is re-read live by the plugin;
+        # only switching it on or off needs the gateway to restart, and that waits for
+        # the agent to be free rather than cutting off whatever it is doing.
+        if route == "grouping/get":
+            return {"ok": True, **olivaw_plugin.status(_target_profile(body))}
+        if route == "grouping/set":
+            prof = _target_profile(body)
+            res = olivaw_plugin.set_group_seconds(body.get("seconds", 0), prof,
+                                                  which("hermes"))
+            if res.get("ok") and res.get("restart"):
+                _queue_gateway_reload(prof)
+            res["detail"] = res.get("detail") or (
+                ("Listo. Lo aplica en cuanto el agente esté libre (normalmente menos de un "
+                 "minuto)." if res.get("restart") else "Listo, ya está aplicado.")
+                if res.get("ok") else "No pude guardarlo.")
+            return res
 
         # Which browser the agent drives. Turning this on opens a real window on the
         # owner's screen, so it is a button she presses, never something we decide.
