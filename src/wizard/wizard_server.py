@@ -47,7 +47,7 @@ if __package__ in (None, ""):
                         channels, checks,
                         config_writer, browser_label, connections, context_policy,
                         cron_patch, cronjobs, hermes_ctl, image_setup, numbers, obsidian,
-                        github_backup, hq, olivaw_plugin,
+                        github_backup, hq, hq_support, olivaw_plugin,
                         pairing, proposals, providers, relay_client, remote, renaming,
                         rescue, selfcare, session_health, talk, talk_access, talk_turns,
                         telegram_health,
@@ -61,7 +61,8 @@ else:
     from . import (agent_info, agents_registry, avatars, browser_setup,
                    channels, checks,
                    config_writer, browser_label, connections, context_policy, cron_patch,
-                   cronjobs, github_backup, hermes_ctl, hq, image_setup, numbers, obsidian,
+                   cronjobs, github_backup, hermes_ctl, hq, hq_support, image_setup, numbers,
+                   obsidian,
                    olivaw_plugin, pairing,
                    proposals, providers, relay_client, remote, renaming, rescue,
                    selfcare, session_health, talk, talk_access, talk_turns,
@@ -1249,6 +1250,14 @@ class Handler(BaseHTTPRequestHandler):
         if route == "hq/report/preview":
             return {"ok": True, "report": hq.preview(INSTALL_DIR,
                                                      summarize=bool(body.get("summarize")))}
+        if route == "hq/support/state":
+            return {"ok": True, "line": hq_support.line_state(INSTALL_DIR),
+                    "tickets": hq_support.tickets(INSTALL_DIR),
+                    "history": hq_support.history(INSTALL_DIR, 50)}
+        if route == "hq/support/ask":
+            return hq_support.ask(INSTALL_DIR, body.get("text") or "")
+        if route == "hq/support/reply":
+            return hq_support.reply(INSTALL_DIR, body.get("ticket") or "", body.get("text") or "")
         if route == "hq/recommendation/answer":
             return hq.answer(INSTALL_DIR, body.get("id") or "", body.get("answer") or "",
                              body.get("comment") or "")

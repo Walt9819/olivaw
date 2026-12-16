@@ -307,6 +307,7 @@ def hello(install_dir):
     body = {"version": _version(install_dir), "os": platform.system()[:32],
             "consent": consent(install_dir)}
     st, data = _signed(install_dir, "/v1/hello", body)
+    msgs = []
     with _lock:
         d = load(install_dir)
         if not d.get("install_id"):
@@ -321,14 +322,20 @@ def hello(install_dir):
             if fresh:
                 d["recommendations"] = (d.get("recommendations") or []) + fresh
             d["last_hello"] = time.time()
+            msgs = data.get("ticket_messages") or []
             d["last_error"] = ""
             d["synced_consent"] = d.get("consent_at") or d.get("enrolled_at")
         else:
             d["last_error"] = _say(data, st)
             d["last_try"] = time.time()
         save(install_dir, d)
+    new_msgs = 0
+    if st == 200 and data.get("ok") and msgs:
+        from . import hq_support  # noqa: PLC0415
+        new_msgs = hq_support.take_messages(install_dir, msgs)
     return {"ok": st == 200 and bool(data.get("ok")), "detail": d.get("last_error", ""),
-            "new_recommendations": len(fresh) if st == 200 and data.get("ok") else 0}
+            "new_recommendations": len(fresh) if st == 200 and data.get("ok") else 0,
+            "new_ticket_messages": new_msgs}
 
 
 REC_ANSWERS = ("interesa", "no", "hecha")

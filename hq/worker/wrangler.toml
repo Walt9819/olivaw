@@ -12,6 +12,15 @@ database_name = "olivaw-hq"
 database_id = "ddba0259-2159-4b7e-8300-0dbd3a362381"
 migrations_dir = "migrations"
 
+# One Durable Object per install: the support line its Olivaw dials out to (phase 3).
+[[durable_objects.bindings]]
+name = "SUPPORT"
+class_name = "SupportLine"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SupportLine"]
+
 # ADMIN_TOKEN is a secret (npx wrangler secret put ADMIN_TOKEN), never a var here.
 
 [observability]

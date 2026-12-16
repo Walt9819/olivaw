@@ -50,6 +50,12 @@ export default {
           return await signed(request, env, url, leave);
         case "POST /v1/recommendations/answer":
           return await signed(request, env, url, answerRec);
+        case "GET /v1/support/connect":
+          return await supportConnect(request, env, url);
+        case "POST /v1/support/tickets":
+          return await signed(request, env, url, newTicket);
+        case "POST /v1/support/tickets/reply":
+          return await signed(request, env, url, customerReply);
         case "POST /admin/codes":
           return await admin(request, env, makeCode);
         case "GET /admin/installs":
@@ -60,6 +66,14 @@ export default {
           return await admin(request, env, makeRec);
         case "GET /admin/recommendations":
           return await admin(request, env, (r, e) => listRecs(r, e, url));
+        case "POST /admin/support/call":
+          return await admin(request, env, supportCall);
+        case "GET /admin/support/status":
+          return await admin(request, env, (r, e) => supportStatus(r, e, url));
+        case "GET /admin/tickets":
+          return await admin(request, env, (r, e) => listTickets(r, e, url));
+        case "POST /admin/tickets/reply":
+          return await admin(request, env, hqReply);
         default:
           return json({ ok: false, error: "not_found" }, 404);
       }
@@ -103,6 +117,23 @@ async function enroll(request, env) {
 // ── signed calls from an install ─────────────────────────────────────────────
 
 async function signed(request, env, url, handler) {
+  const v = await verify(request, env, url);
+  if (v instanceof Response) return v;
+  let body;
+  try {
+    body = v.raw ? JSON.parse(v.raw) : {};
+  } catch (_) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  return handler(env, v.id, body);
+}
+
+// The signature check, alone: { id, raw } for a request this install really sent, or the
+// Response that refuses it.
+async function verify(request, env, url) {
   const id = request.headers.get("X-Olivaw-Install") || "";
   const ts = parseInt(request.headers.get("X-Olivaw-Ts") || "0", 10);
   const sig = (request.headers.get("X-Olivaw-Sig") || "").toLowerCase();
@@ -119,16 +150,7 @@ async function signed(request, env, url, handler) {
   const want = await sign(inst.secret, request.method, url.pathname, ts, raw);
   if (!(await sameText(want, sig))) return json({ ok: false, error: "unsigned" }, 401);
   if (inst.revoked_at) return json({ ok: false, error: "revoked" }, 403);
-  let body;
-  try {
-    body = raw ? JSON.parse(raw) : {};
-  } catch (_) {
-    return json({ ok: false, error: "bad_request" }, 400);
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return json({ ok: false, error: "bad_request" }, 400);
-  }
-  return handler(env, id, body);
+  return { id, raw };
 }
 
 const CONSENT_KEYS = ["reports", "support_read", "support_fix"];
@@ -152,7 +174,16 @@ async function hello(env, id, body) {
     await env.DB.prepare("UPDATE recommendations SET delivered_at = ? WHERE id = ?")
       .bind(now(), r.id).run();
   }
-  return json({ ok: true, time: now(), consent, recommendations: list });
+  const msgs = await env.DB.prepare(
+    "SELECT m.id, m.ticket_id, m.at, m.text, t.subject, t.status FROM ticket_messages m " +
+    "JOIN tickets t ON t.id = m.ticket_id WHERE t.install_id = ? AND m.who = 'hq' " +
+    "AND m.delivered_at IS NULL ORDER BY m.at LIMIT 50").bind(id).all();
+  const tmsgs = msgs.results || [];
+  for (const m of tmsgs) {
+    await env.DB.prepare("UPDATE ticket_messages SET delivered_at = ? WHERE id = ?")
+      .bind(now(), m.id).run();
+  }
+  return json({ ok: true, time: now(), consent, recommendations: list, ticket_messages: tmsgs });
 }
 
 const ANSWERS = ["interesa", "no", "hecha"];
@@ -197,10 +228,247 @@ async function leave(env, id, body) {
   if (body.erase === true) {
     await env.DB.prepare("DELETE FROM reports WHERE install_id = ?").bind(id).run();
     await env.DB.prepare("DELETE FROM recommendations WHERE install_id = ?").bind(id).run();
+    await env.DB.prepare(
+      "DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE install_id = ?)")
+      .bind(id).run();
+    await env.DB.prepare("DELETE FROM tickets WHERE install_id = ?").bind(id).run();
+    await env.DB.prepare("DELETE FROM support_calls WHERE install_id = ?").bind(id).run();
     erased = true;
   }
   log("left", { install: id, erased });
   return json({ ok: true, erased });
+}
+
+// ── support (phase 3) ────────────────────────────────────────────────────────
+//
+// The line: the customer's Olivaw dials OUT to /v1/support/connect - signed like any other
+// call, and only while its "Soporte: puede ver" switch is on - and a Durable Object per
+// install holds that socket. HQ (you, or the support agent) sends a request through
+// /admin/support/call; it is signed with THAT install's secret, so the install can tell a
+// request from HQ from anything else, and the install checks the route against its own
+// allow-list before doing anything. Every call is written down here and there.
+
+const CALL_TIMEOUT_MS = 55000;          // a full diagnosis takes up to ~40 s on a busy machine
+const ROUTE_RE = /^[a-z_]{1,40}$/;
+const TICKET_STATES = ["abierto", "respondido", "necesita_persona", "cerrado"];
+
+async function supportConnect(request, env, url) {
+  if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
+    return json({ ok: false, error: "expected_websocket" }, 426);
+  }
+  const v = await verify(request, env, url);
+  if (v instanceof Response) return v;
+  const inst = await env.DB.prepare("SELECT consent FROM installs WHERE id = ?").bind(v.id).first();
+  const consent = safeJson(inst && inst.consent) || {};
+  if (!consent.support_read) return json({ ok: false, error: "no_consent" }, 403);
+  const stub = env.SUPPORT.get(env.SUPPORT.idFromName(v.id));
+  return stub.fetch(new Request("https://support/connect", request));
+}
+
+async function supportCall(request, env) {
+  const body = (await readJson(request)) || {};
+  const install = String(body.install || "");
+  const route = String(body.route || "");
+  if (!ROUTE_RE.test(route)) return json({ ok: false, error: "bad_route" }, 400);
+  const inst = await env.DB.prepare(
+    "SELECT secret, consent, revoked_at FROM installs WHERE id = ?").bind(install).first();
+  if (!inst || inst.revoked_at) return json({ ok: false, error: "no_such_install" }, 404);
+  const consent = safeJson(inst.consent) || {};
+  if (!consent.support_read) {
+    return json({ ok: false, error: "no_consent" }, 403);
+  }
+  const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? body.args : {};
+  const id = "call_" + hex(randomBytes(8));
+  const ts = now();
+  const argsJson = JSON.stringify(args);
+  const sig = await sign(inst.secret, "CALL", route, ts, id + "\n" + argsJson);
+  // args travel as the exact text that was signed: two JSON encoders never agree on spacing.
+  const frame = JSON.stringify({ type: "call", id, route, args_json: argsJson, ts, sig });
+  const stub = env.SUPPORT.get(env.SUPPORT.idFromName(install));
+  const r = await stub.fetch(new Request("https://support/call", {
+    method: "POST", body: JSON.stringify({ id, frame }) }));
+  const out = await r.json();
+  await env.DB.prepare(
+    "INSERT INTO support_calls (install_id, at, route, ok, error) VALUES (?, ?, ?, ?, ?)")
+    .bind(install, now(), route, out.ok ? 1 : 0, out.ok ? null : short(String(out.error || ""), 200))
+    .run();
+  return json(out, r.status);
+}
+
+async function supportStatus(request, env, url) {
+  const install = url.searchParams.get("install") || "";
+  const stub = env.SUPPORT.get(env.SUPPORT.idFromName(install));
+  const st = await (await stub.fetch(new Request("https://support/status"))).json();
+  const calls = await env.DB.prepare(
+    "SELECT at, route, ok, error FROM support_calls WHERE install_id = ? ORDER BY at DESC LIMIT 20")
+    .bind(install).all();
+  return json({ ...st, calls: calls.results || [] });
+}
+
+async function newTicket(env, id, body) {
+  const text = short(body.text, 4000).trim();
+  if (!text) return json({ ok: false, error: "empty" }, 400);
+  const tid = "tk_" + hex(randomBytes(6));
+  const subject = text.split("\n")[0].slice(0, 120);
+  await env.DB.prepare(
+    "INSERT INTO tickets (id, install_id, created_at, updated_at, status, subject) " +
+    "VALUES (?, ?, ?, ?, 'abierto', ?)").bind(tid, id, now(), now(), subject).run();
+  await env.DB.prepare(
+    "INSERT INTO ticket_messages (id, ticket_id, at, who, text) VALUES (?, ?, ?, 'cliente', ?)")
+    .bind("msg_" + hex(randomBytes(6)), tid, now(), text).run();
+  log("ticket", { install: id });
+  return json({ ok: true, ticket: tid });
+}
+
+async function customerReply(env, id, body) {
+  const tid = String(body.ticket || "");
+  const text = short(body.text, 4000).trim();
+  if (!text) return json({ ok: false, error: "empty" }, 400);
+  const t = await env.DB.prepare("SELECT id FROM tickets WHERE id = ? AND install_id = ?")
+    .bind(tid, id).first();
+  if (!t) return json({ ok: false, error: "not_found" }, 404);
+  await env.DB.prepare(
+    "INSERT INTO ticket_messages (id, ticket_id, at, who, text) VALUES (?, ?, ?, 'cliente', ?)")
+    .bind("msg_" + hex(randomBytes(6)), tid, now(), text).run();
+  await env.DB.prepare("UPDATE tickets SET status = 'abierto', updated_at = ? WHERE id = ?")
+    .bind(now(), tid).run();
+  return json({ ok: true });
+}
+
+async function listTickets(request, env, url) {
+  const status = url.searchParams.get("status") || "";
+  const tid = url.searchParams.get("ticket") || "";
+  let q;
+  if (tid) {
+    q = env.DB.prepare("SELECT t.*, i.customer FROM tickets t JOIN installs i ON i.id = t.install_id " +
+                       "WHERE t.id = ?").bind(tid);
+  } else if (status) {
+    q = env.DB.prepare("SELECT t.*, i.customer FROM tickets t JOIN installs i ON i.id = t.install_id " +
+                       "WHERE t.status = ? ORDER BY t.updated_at LIMIT 200").bind(status);
+  } else {
+    q = env.DB.prepare("SELECT t.*, i.customer FROM tickets t JOIN installs i ON i.id = t.install_id " +
+                       "ORDER BY t.updated_at DESC LIMIT 200");
+  }
+  const rows = (await q.all()).results || [];
+  for (const t of rows) {
+    t.messages = (await env.DB.prepare(
+      "SELECT id, at, who, text, delivered_at FROM ticket_messages WHERE ticket_id = ? ORDER BY at")
+      .bind(t.id).all()).results || [];
+  }
+  return json({ ok: true, tickets: rows });
+}
+
+async function hqReply(request, env) {
+  const body = (await readJson(request)) || {};
+  const tid = String(body.ticket || "");
+  const text = short(body.text, 4000).trim();
+  const status = TICKET_STATES.includes(body.status) ? body.status : "respondido";
+  const t = await env.DB.prepare("SELECT id, install_id, subject FROM tickets WHERE id = ?")
+    .bind(tid).first();
+  if (!t) return json({ ok: false, error: "not_found" }, 404);
+  let mid = null, pushed = false;
+  if (text) {
+    mid = "msg_" + hex(randomBytes(6));
+    await env.DB.prepare(
+      "INSERT INTO ticket_messages (id, ticket_id, at, who, text) VALUES (?, ?, ?, 'hq', ?)")
+      .bind(mid, tid, now(), text).run();
+    // Right away if the line is up; the next hello carries it otherwise. Olivaw ignores a
+    // message id it already has, so both arriving is harmless.
+    try {
+      const stub = env.SUPPORT.get(env.SUPPORT.idFromName(t.install_id));
+      const frame = JSON.stringify({ type: "ticket_message", message: {
+        id: mid, ticket_id: tid, at: now(), text, subject: t.subject, status } });
+      const r = await (await stub.fetch(new Request("https://support/push", {
+        method: "POST", body: JSON.stringify({ frame }) }))).json();
+      pushed = !!r.delivered;
+    } catch (_) {
+      pushed = false;
+    }
+    if (pushed) {
+      await env.DB.prepare("UPDATE ticket_messages SET delivered_at = ? WHERE id = ?")
+        .bind(now(), mid).run();
+    }
+  }
+  await env.DB.prepare("UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?")
+    .bind(status, now(), tid).run();
+  return json({ ok: true, message: mid, pushed, status });
+}
+
+// One per install. Holds the socket the customer's Olivaw dialled out to - hibernating
+// while nothing happens - and pairs each request with its answer.
+export class SupportLine {
+  constructor(state) {
+    this.state = state;
+    this.pending = new Map();
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/connect") {
+      for (const ws of this.state.getWebSockets("olivaw")) {
+        try { ws.close(1012, "replaced"); } catch (_) { /* gone */ }
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.state.acceptWebSocket(server, ["olivaw"]);
+      await this.state.storage.put("since", now());
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const ws = this.state.getWebSockets("olivaw")[0];
+    if (url.pathname === "/status") {
+      return json({ ok: true, connected: !!ws, since: ws ? await this.state.storage.get("since") : null });
+    }
+    if (url.pathname === "/push") {
+      const { frame } = await request.json();
+      if (!ws) return json({ ok: true, delivered: false });
+      try {
+        ws.send(frame);
+        return json({ ok: true, delivered: true });
+      } catch (_) {
+        return json({ ok: true, delivered: false });
+      }
+    }
+    if (url.pathname === "/call") {
+      const { id, frame } = await request.json();
+      if (!ws) return json({ ok: false, error: "not_connected" }, 409);
+      const reply = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          this.pending.delete(id);
+          resolve({ ok: false, error: "timeout" });
+        }, CALL_TIMEOUT_MS);
+        this.pending.set(id, (v) => { clearTimeout(timer); resolve(v); });
+        try {
+          ws.send(frame);
+        } catch (_) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          resolve({ ok: false, error: "send_failed" });
+        }
+      });
+      return json(reply, reply.error === "timeout" ? 504 : 200);
+    }
+    return json({ ok: false, error: "not_found" }, 404);
+  }
+
+  webSocketMessage(ws, message) {
+    let m;
+    try {
+      m = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
+    } catch (_) {
+      return;
+    }
+    if (m && m.type === "reply" && this.pending.has(m.id)) {
+      const done = this.pending.get(m.id);
+      this.pending.delete(m.id);
+      done({ ok: m.ok === true, data: m.data, error: m.error });
+    }
+  }
+
+  webSocketClose() {}
+
+  webSocketError(ws) {
+    try { ws.close(1011, "error"); } catch (_) { /* gone */ }
+  }
 }
 
 // ── you, at HQ ───────────────────────────────────────────────────────────────

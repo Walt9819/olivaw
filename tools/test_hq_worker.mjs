@@ -1,7 +1,7 @@
 // The HQ worker's rules, against a real SQLite. node tools/test_hq_worker.mjs
 process.env.ADMIN_TOKEN = "admin-token-for-tests-0123456789";
 const { makeEnv, call } = await import("./hq_dev_server.mjs");
-const { sign } = await import("../hq/worker/worker.js");
+const { sign, SupportLine } = await import("../hq/worker/worker.js");
 
 let passed = 0, failed = 0;
 function check(name, ok, info) {
@@ -95,6 +95,90 @@ check("only known answers", r.status === 400);
 r = await j(await call(env, "GET", B + "/admin/recommendations?install=" + id, { headers: ADM }));
 check("HQ sees the answer", r.recommendations[0].answer === "interesa" && r.recommendations[0].delivered_at, r);
 
+// support line (phase 3): a stand-in for the customer's Olivaw on the other end
+const lines = new Map();
+let olivawAnswers = true;
+const seenFrames = [];
+function fakeState(installSecret) {
+  const st = { sockets: [], store: new Map() };
+  st.getWebSockets = () => st.sockets;
+  st.acceptWebSocket = (ws) => st.sockets.push(ws);
+  st.storage = { get: async (k) => st.store.get(k), put: async (k, v) => st.store.set(k, v) };
+  return st;
+}
+env.SUPPORT = {
+  idFromName: (n) => n,
+  get: (n) => {
+    if (!lines.has(n)) lines.set(n, new SupportLine(fakeState()));
+    const line = lines.get(n);
+    return { fetch: (req) => line.fetch(req) };
+  },
+};
+function attach(installId, secretForCheck) {
+  const line = (env.SUPPORT.get(installId), lines.get(installId));
+  const ws = {
+    send: (frame) => {
+      const m = JSON.parse(frame);
+      seenFrames.push(m);
+      if (m.type !== "call" || !olivawAnswers) return;
+      // What Olivaw does: check the signature with its own secret before anything else.
+      sign(secretForCheck, "CALL", m.route, m.ts, m.id + "\n" + m.args_json).then((want) => {
+        const ok = want === m.sig;
+        line.webSocketMessage(ws, JSON.stringify({ type: "reply", id: m.id, ok,
+          data: ok ? { route: m.route, args: JSON.parse(m.args_json) } : undefined, error: ok ? undefined : "bad_signature" }));
+      });
+    },
+    close: () => {},
+  };
+  line.state.sockets = [ws];
+  line.state.getWebSockets = () => line.state.sockets;
+  return line;
+}
+r = await j(await call(env, "POST", B + "/admin/support/call", { headers: ADM, body: JSON.stringify({ install: id, route: "estado" }) }));
+check("no support calls without the customer's switch", r.status === 403 && r.error === "no_consent", r);
+await signedCall(id, secret, "/v1/hello", { consent: { reports: false, support_read: true } });
+r = await j(await call(env, "POST", B + "/admin/support/call", { headers: ADM, body: JSON.stringify({ install: id, route: "estado" }) }));
+check("switch on but Olivaw not connected: said plainly", r.status === 409 && r.error === "not_connected", r);
+attach(id, secret);
+r = await j(await call(env, "POST", B + "/admin/support/call", { headers: ADM, body: JSON.stringify({ install: id, route: "estado", args: { agente: "x" } }) }));
+check("a call reaches Olivaw and the answer comes back", r.ok && r.data.route === "estado" && r.data.args.agente === "x", r);
+check("signed with that install's own secret", seenFrames.at(-1).sig && seenFrames.at(-1).type === "call");
+r = await j(await call(env, "POST", B + "/admin/support/call", { headers: ADM, body: JSON.stringify({ install: id, route: "rm -rf" }) }));
+check("a malformed route never leaves HQ", r.status === 400);
+r = await j(await call(env, "POST", B + "/admin/support/call", { headers: { Authorization: "Bearer nope" }, body: JSON.stringify({ install: id, route: "estado" }) }));
+check("support calls need the admin token", r.status === 403);
+r = await j(await call(env, "GET", B + "/admin/support/status?install=" + id, { headers: ADM }));
+check("status: connected, with the audit of calls", r.connected && r.calls.length === 2 && r.calls.some((c) => c.ok === 1), r);
+r = await j(await call(env, "GET", B + "/v1/support/connect", {}));
+check("connecting needs a websocket upgrade", r.status === 426);
+r = await j(await call(env, "GET", B + "/v1/support/connect", { headers: { Upgrade: "websocket" } }));
+check("and a signature", r.status === 401);
+
+// tickets
+r = await signedCall(id, secret, "/v1/support/tickets", { text: "Mi bot no contesta\nDesde ayer" });
+check("the customer opens a ticket", r.ok && /^tk_[0-9a-f]{12}$/.test(r.ticket), r);
+const tk = r.ticket;
+r = await j(await call(env, "GET", B + "/admin/tickets?status=abierto", { headers: ADM }));
+check("HQ sees it open, with its message and customer", r.tickets.length === 1 && r.tickets[0].subject === "Mi bot no contesta"
+      && r.tickets[0].messages[0].who === "cliente" && r.tickets[0].customer === "Clínica Ruiz", r);
+const before = seenFrames.length;
+r = await j(await call(env, "POST", B + "/admin/tickets/reply", { headers: ADM, body: JSON.stringify({ ticket: tk, text: "Ya lo reconecté." }) }));
+check("HQ answers, pushed at once over the line", r.ok && r.pushed && r.status === "respondido", r);
+check("as a ticket message", seenFrames.length === before + 1 && seenFrames.at(-1).type === "ticket_message"
+      && seenFrames.at(-1).message.text === "Ya lo reconecté.");
+r = await signedCall(id, secret, "/v1/hello", { consent: { support_read: true } });
+check("a pushed answer is not delivered twice by the hello", r.ticket_messages.length === 0, r);
+lines.get(id).state.sockets = [];
+await j(await call(env, "POST", B + "/admin/tickets/reply", { headers: ADM, body: JSON.stringify({ ticket: tk, text: "¿Ya funciona?" }) }));
+r = await signedCall(id, secret, "/v1/hello", { consent: { support_read: true } });
+check("line down: the answer rides on the next hello", r.ticket_messages.length === 1 && r.ticket_messages[0].text === "¿Ya funciona?", r);
+r = await signedCall(id, secret, "/v1/support/tickets/reply", { ticket: tk, text: "Sí, gracias" });
+check("the customer answers back, reopening it", r.ok);
+r = await j(await call(env, "GET", B + "/admin/tickets?ticket=" + tk, { headers: ADM }));
+check("the thread is whole", r.tickets[0].status === "abierto" && r.tickets[0].messages.length === 4, r);
+r = await signedCall(id, secret, "/v1/support/tickets/reply", { ticket: "tk_000000000000", text: "x" });
+check("not someone else's ticket", r.status === 404);
+
 // leaving
 r = await signedCall(id, secret, "/v1/leave", { erase: true });
 check("leaving with erase deletes everything sent", r.ok && r.erased);
@@ -102,6 +186,9 @@ r = await j(await call(env, "GET", B + "/admin/reports?install=" + id, { headers
 check("no reports remain", r.reports.length === 0);
 r = await j(await call(env, "GET", B + "/admin/recommendations?install=" + id, { headers: ADM }));
 check("nor recommendations", r.recommendations.length === 0);
+r = await j(await call(env, "GET", B + "/admin/tickets?ticket=" + tk, { headers: ADM }));
+check("nor tickets", r.tickets.length === 0);
+check("nor the audit of support calls", env.DB._db.prepare("SELECT count(*) n FROM support_calls").get().n === 0);
 r = await signedCall(id, secret, "/v1/hello", {});
 check("a revoked install is refused", r.status === 403 && r.error === "revoked");
 

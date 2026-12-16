@@ -6,6 +6,12 @@
   python tools/hq_admin.py reports [--install ins_...] [--limit 20] [--json]
   python tools/hq_admin.py recommend ins_... "Título" "Texto de la recomendación"
   python tools/hq_admin.py recommendations [--install ins_...]
+  python tools/hq_admin.py support ins_... estado|diagnostico|registros|ajustes|canal|limites
+                                    [--arg agente=heraldo] [--arg lineas=200]
+  python tools/hq_admin.py support-status ins_...
+  python tools/hq_admin.py tickets [--status abierto|respondido|necesita_persona|cerrado]
+  python tools/hq_admin.py ticket tk_...
+  python tools/hq_admin.py reply tk_... "Texto" [--status respondido|necesita_persona|cerrado]
 
 The admin token comes from OLIVAW_HQ_ADMIN, or is asked for (never echoed). The URL from
 OLIVAW_HQ_URL, default the deployed worker.
@@ -42,7 +48,7 @@ def admin_token():
     return tok or getpass.getpass("Token de administrador: ")
 
 
-def call(method, path, body=None):
+def call(method, path, body=None, soft=False):
     tok = admin_token()
     req = urllib.request.Request(URL + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
@@ -53,7 +59,23 @@ def call(method, path, body=None):
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
-        sys.exit("HQ respondió %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:300]))
+        raw = e.read().decode("utf-8", "replace")
+        if soft:
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return {"ok": False, "error": "http_%s" % e.code}
+        sys.exit("HQ respondió %s: %s" % (e.code, raw[:300]))
+
+
+SUPPORT_ERRORS = {
+    "no_consent": "el cliente no tiene encendido «Soporte: puede ver».",
+    "not_connected": "su Olivaw no está conectado ahora (computadora apagada o sin internet).",
+    "timeout": "su Olivaw no respondió a tiempo.",
+    "not_allowed": "esa consulta no existe en su Olivaw.",
+    "no_such_install": "no existe esa instalación.",
+    "bad_route": "nombre de consulta inválido.",
+}
 
 
 def when(t):
@@ -115,6 +137,20 @@ def main():
     rc.add_argument("body")
     rl = sub.add_parser("recommendations")
     rl.add_argument("--install", default="")
+    sp = sub.add_parser("support")
+    sp.add_argument("install")
+    sp.add_argument("route")
+    sp.add_argument("--arg", action="append", default=[])
+    ss = sub.add_parser("support-status")
+    ss.add_argument("install")
+    tl = sub.add_parser("tickets")
+    tl.add_argument("--status", default="")
+    tk = sub.add_parser("ticket")
+    tk.add_argument("ticket")
+    rp = sub.add_parser("reply")
+    rp.add_argument("ticket")
+    rp.add_argument("text")
+    rp.add_argument("--status", default="respondido")
     a = ap.parse_args()
     if a.cmd == "code":
         out = call("POST", "/admin/codes", {"customer": a.customer, "note": a.note, "days": a.days})
@@ -132,6 +168,36 @@ def main():
                    {"install": a.install, "title": a.title, "body": a.body})
         print("Enviada (%s). Le llega en su siguiente conexión, como mucho en un día, con "
               "aviso por Telegram." % out["id"])
+    elif a.cmd == "support":
+        args = dict(x.split("=", 1) for x in a.arg if "=" in x)
+        out = call("POST", "/admin/support/call", {"install": a.install, "route": a.route,
+                                                    "args": args}, soft=True)
+        if not out.get("ok"):
+            print("No se pudo: %s" % (SUPPORT_ERRORS.get(out.get("error"), out.get("error"))))
+            sys.exit(1)
+        print(json.dumps(out.get("data"), ensure_ascii=False, indent=1))
+    elif a.cmd == "support-status":
+        out = call("GET", "/admin/support/status?install=" + urllib.parse.quote(a.install))
+        print("Línea: %s" % ("conectada desde %s" % when(out.get("since")) if out.get("connected")
+                             else "desconectada"))
+        for c in out.get("calls") or []:
+            print("  %s  %-12s %s %s" % (when(c["at"]), c["route"], "ok" if c["ok"] else "falló",
+                                         c.get("error") or ""))
+    elif a.cmd in ("tickets", "ticket"):
+        q = ("?ticket=" + urllib.parse.quote(a.ticket)) if a.cmd == "ticket" else \
+            ("?status=" + urllib.parse.quote(a.status)) if a.status else ""
+        for t in call("GET", "/admin/tickets" + q)["tickets"]:
+            print("== %s  %s  [%s]  %s  (%s)" % (t["id"], t["customer"], t["status"], t["subject"],
+                                                t["install_id"]))
+            if a.cmd == "ticket" or a.status:
+                for m in t.get("messages") or []:
+                    print("   %s %s: %s" % (when(m["at"]), "Cliente" if m["who"] == "cliente"
+                                            else "HQ", m["text"].replace("\n", "\n      ")))
+    elif a.cmd == "reply":
+        out = call("POST", "/admin/tickets/reply", {"ticket": a.ticket, "text": a.text,
+                                                     "status": a.status})
+        print("Respondido (%s). %s" % (out["status"], "Le llegó al instante." if out.get("pushed")
+                                       else "Le llega con su siguiente conexión."))
     elif a.cmd == "recommendations":
         q = "?" + urllib.parse.urlencode({"install": a.install}) if a.install else ""
         for r in call("GET", "/admin/recommendations" + q)["recommendations"]:

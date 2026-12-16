@@ -223,8 +223,10 @@ def welcome():
                   "Arregla sin preguntarte lo que tú marques: reconectar Telegram o WhatsApp, "
                   "reiniciar un agente, instalar una actualización. Te avisa por Telegram cada "
                   "vez. Lo demás siempre te pide permiso."]], [45, 125]),
-          P("El agente de soporte se está activando en estas semanas. Lo que decidas ahora "
-            "queda guardado y se respeta desde el primer día.", "small"),
+          P("Hoy el soporte ya puede <b>ver</b> (con tu permiso) y guiarte; arreglar sin "
+            "preguntar llega en una próxima versión. Lo que marques ya queda guardado. Todo lo "
+            "que el soporte mire queda anotado en <b>Lo que hizo soporte en esta "
+            "computadora</b>.", "small"),
           box([P("<b>Lo que nunca sale de tu computadora:</b> tus conversaciones, tus "
                  "archivos, tus contraseñas y los datos de tus clientes o contactos."),
                P("En la misma sección puedes ver <b>todo lo que se ha enviado</b>, apagar "
@@ -246,6 +248,10 @@ def welcome():
 
     s += [P("7. Si algo falla", "h1")]
     s += bullets([
+        "En Olivaw, sección <b>Olivaw HQ → Pedir ayuda a Olivaw HQ</b>: escribe qué pasa y "
+        "pulsa Enviar. Nuestro agente de soporte te contesta a cualquier hora (si le diste "
+        "permiso de ver, revisa tu Olivaw antes de responder), y te avisa por Telegram. Si "
+        "hace falta una persona, te escribimos nosotros.",
         "En Olivaw está <b>Olivaw SOS</b>: describe el problema y te ayuda a revisarlo, "
         "aunque Telegram no responda.",
         "Escríbenos a <b>%s</b>." % CONTACT,
@@ -370,7 +376,27 @@ def manual():
             "informe. Primer mes, una recomendación por semana como máximo. Después, cuando "
             "haya algo que de verdad le ahorre tiempo.")]
 
-    s += [P("6. Problemas comunes", "h1"),
+    s += [P("6. Soporte: consultas y el agente de HQ", "h1"),
+          P("Los clientes preguntan desde su consola (<b>Olivaw HQ → Pedir ayuda</b>). El "
+            "<b>agente de soporte</b> las contesta solo: corre en tu computadora, con tu cuenta "
+            "de Claude, y sólo puede usar la línea de soporte de ESE cliente, para mirar, "
+            "nunca para cambiar. Si necesita una persona, le dice al cliente que lo atenderán, "
+            "marca la consulta <b>necesita_persona</b> y te escribe por Telegram con su nota."),
+          P("Para que atienda 24/7, déjalo corriendo en una terminal de esta computadora:"),
+          code("python tools/hq_support_agent.py"),
+          P("Con <b>--once</b> atiende lo pendiente y sale; con <b>--dry-run</b> te muestra lo "
+            "que contestaría, sin enviar nada. Para atender tú una consulta:"),
+          code('python tools/hq_admin.py tickets --status necesita_persona\n'
+               'python tools/hq_admin.py ticket tk_xxxxxxxxxxxx\n'
+               'python tools/hq_admin.py reply tk_xxxxxxxxxxxx "Tu respuesta" --status cerrado'),
+          P("Para mirar tú su Olivaw (si encendió <b>Soporte: puede ver</b> y su computadora "
+            "está prendida): <b>estado</b>, <b>diagnostico</b>, <b>registros</b> (con "
+            "--arg agente=nombre), <b>ajustes</b>, <b>canal</b>, <b>limites</b>. Cada consulta "
+            "queda anotada en su consola y en HQ."),
+          code("python tools/hq_admin.py support ins_xxxxxxxxxxxxxxxxxxxx estado\n"
+               "python tools/hq_admin.py support-status ins_xxxxxxxxxxxxxxxxxxxx")]
+
+    s += [P("7. Problemas comunes", "h1"),
           table([["Lo que pasa", "Qué hacer"],
                  ["Windows bloquea el instalador", "Más información → Ejecutar de todas "
                   "formas. Si pide permisos: clic derecho → Ejecutar como administrador."],
@@ -387,11 +413,12 @@ def manual():
                  ["Quiere salir", "Sección Olivaw HQ → Desconectar, con \"borrar también todo "
                   "lo enviado\". Se borra en HQ en ese momento."]], [55, 115])]
 
-    s += [P("7. Dónde vive cada cosa", "h1"),
+    s += [P("8. Dónde vive cada cosa", "h1"),
           table([["Qué", "Dónde"],
                  ["Estas guías (PDF)", "Documents\\Olivaw HQ\\Guias"],
                  ["Rehacer las guías", "python hq/guias/build_guides.py \"@tu_telegram\""],
                  ["Comandos de HQ", "tools/hq_admin.py, en Documents\\hermes-bridge"],
+                 ["Agente de soporte", "python tools/hq_support_agent.py (déjalo corriendo)"],
                  ["Olivaw HQ en internet", "https://olivaw-hq.olivaw.workers.dev (Cloudflare)"],
                  ["Instalador para clientes", RELEASES],
                  ["Aviso de privacidad (borrador)", "hq/AVISO_DE_PRIVACIDAD.md"],

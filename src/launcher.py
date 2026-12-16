@@ -98,6 +98,10 @@ try:
 except Exception:  # noqa: BLE001
     _hq = None
 try:
+    from wizard import hq_support as _hq_support
+except Exception:  # noqa: BLE001
+    _hq_support = None
+try:
     from wizard import session_health as _session
 except Exception:  # noqa: BLE001
     _session = None
@@ -1561,12 +1565,20 @@ def _maybe_hq():
         return
     if not os.path.isfile(os.path.join(INSTALL_DIR, _hq.CONFIG)):
         return
+    # The support line: its own thread, which keeps itself up only while the owner's
+    # "Soporte: puede ver" switch is on, and drops within seconds when it goes off.
+    if _hq_support:
+        _hq_support.start(INSTALL_DIR, log=log,
+                          notify=lambda text: notify(load_config(), text))
 
     def work():
         try:
             r = _hq.tick(INSTALL_DIR)
             if r is not None and not r.get("ok"):
                 log(f"hq: hello failed - {r.get('detail', '')}")
+            if (r or {}).get("new_ticket_messages"):
+                notify(load_config(), "💬 Olivaw HQ respondió a tu consulta. Míralo en "
+                                      "Olivaw → Olivaw HQ.")
             n = (r or {}).get("new_recommendations") or 0
             if n:
                 notify(load_config(),

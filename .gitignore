@@ -104,3 +104,5 @@ limits_history.jsonl
 hq.json
 hq_sent.jsonl
 hq_insights/
+hq_support_log.jsonl
+hq_support_state.json

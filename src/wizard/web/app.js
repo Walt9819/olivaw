@@ -5297,8 +5297,9 @@
         '<b>Siempre te pide permiso antes de:</b>' + hqList(cat.always_asks || []) +
         '<div style="margin-top:6px"><b>Nunca puede:</b></div>' + hqList(cat.never || [])) +
       '</ul><span class="pill" id="hqPill" style="display:none;margin-top:10px"></span>' +
-      '<p class="small muted" style="margin-top:12px">El soporte se activa en las próximas ' +
-      'versiones de Olivaw. Lo que decidas aquí queda guardado, y Olivaw HQ ya lo conoce.</p>';
+      '<p class="small muted" style="margin-top:12px">Con <b>Soporte: puede ver</b>, Olivaw ' +
+      'mantiene una línea con HQ (sale de tu computadora; nada entra sin ella). Arreglar sin ' +
+      'preguntar llega en la próxima versión; lo que marques ya queda guardado.</p>';
     var showReport = function (summarize) {
       var out = el("hqPreviewOut");
       out.style.display = "block";
@@ -5350,10 +5351,67 @@
     }).join("");
   }
 
+  function hqHelp() {
+    return '<h2>Pedir ayuda a Olivaw HQ</h2>' +
+      '<div class="card pad"><div id="hqLine" class="small muted" style="margin-bottom:8px"></div>' +
+      '<label class="field"><span class="lab">¿En qué te ayudamos?</span>' +
+      '<textarea id="hqAsk" rows="3" placeholder="Por ejemplo: mi agente no contesta en ' +
+      'Telegram desde ayer"></textarea></label>' +
+      '<button class="btn btn-primary btn-sm" id="hqAskSend">Enviar a Olivaw HQ</button> ' +
+      '<span class="pill" id="hqAskPill" style="display:none"></span>' +
+      '<div id="hqTickets" style="margin-top:12px"></div></div>' +
+      '<h2>Lo que hizo soporte en esta computadora</h2>' +
+      '<div class="card pad" id="hqDid"><span class="muted small">Leyendo…</span></div>';
+  }
+
+  function hqPaintSupport() {
+    if (!el("hqTickets")) return;
+    api("hq/support/state", {}).then(function (r) {
+      if (!r || !r.ok) return;
+      var c = (HQ.st && HQ.st.consent) || {};
+      var line = r.line || {};
+      el("hqLine").innerHTML = !c.support_read
+        ? 'El soporte no puede ver esta computadora (interruptor apagado). Tus preguntas ' +
+          'igual llegan a Olivaw HQ.'
+        : line.connected ? connDot("ok") + ' Línea de soporte conectada desde ' +
+          esc(hqWhen(line.since)) + '.'
+        : connDot("warn") + ' Línea de soporte desconectada' +
+          (line.error ? ' (' + esc(line.error) + ')' : '') + '. Se reconecta sola.';
+      var who = { cliente: "Tú", hq: "Olivaw HQ" };
+      el("hqTickets").innerHTML = (r.tickets || []).map(function (t) {
+        return '<details style="margin:6px 0"' + (t.status === "respondido" ? " open" : "") +
+          '><summary><b>' + esc(t.subject || "Consulta") + '</b> <span class="small muted">· ' +
+          esc(t.status || "") + '</span></summary>' +
+          (t.messages || []).map(function (m) {
+            return '<div class="small" style="margin:6px 0 6px 12px;white-space:pre-wrap"><b>' +
+              esc(who[m.who] || m.who) + ':</b> ' + esc(m.text) + '</div>';
+          }).join("") +
+          '<div class="row" style="gap:6px;margin-left:12px"><input type="text" class="grow" ' +
+          'data-hqrt="' + esc(t.id) + '" placeholder="Responder…"><button class="btn btn-soft ' +
+          'btn-xs" data-hqrs="' + esc(t.id) + '">Enviar</button></div></details>';
+      }).join("");
+      Array.prototype.forEach.call(document.querySelectorAll("[data-hqrs]"), function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute("data-hqrs");
+          var inp = document.querySelector('[data-hqrt="' + id + '"]');
+          b.disabled = true;
+          api("hq/support/reply", { ticket: id, text: inp.value }).then(hqPaintSupport);
+        };
+      });
+      var did = r.history || [];
+      el("hqDid").innerHTML = did.length ? did.map(function (h) {
+        return '<div class="small" style="margin:3px 0">' + (h.ok ? "✓ " : "✕ ") +
+          esc(hqWhen(h.t)) + ' · ' + esc(h.label || h.route) +
+          (h.ok ? "" : ' <span class="muted">(' + esc(h.error || "") + ')</span>') + '</div>';
+      }).join("") : '<span class="muted small">Nada todavía. Cada vez que el soporte mire ' +
+        'algo, quedará anotado aquí.</span>';
+    }).catch(function () {});
+  }
+
   function hqPaintMore() {
     var box = el("hqMore");
     if (!box) return;
-    box.innerHTML = hqRecs(HQ.st || {}) +
+    box.innerHTML = hqRecs(HQ.st || {}) + hqHelp() +
       '<h2>Lo que ha salido hacia Olivaw HQ</h2>' +
       '<div class="card pad" id="hqSent"><span class="muted small">Leyendo…</span></div>' +
       '<h2>Desconectar</h2><div class="card pad">' +
@@ -5379,6 +5437,16 @@
           .then(function () { loadHq(); });
       };
     });
+    el("hqAskSend").onclick = function () {
+      var p = el("hqAskPill");
+      p.style.display = "inline-flex";
+      runTest(el("hqAskSend"), p, function () {
+        return api("hq/support/ask", { text: el("hqAsk").value });
+      }, "Enviando…").then(function (r) {
+        if (r && r.ok) { el("hqAsk").value = ""; hqPaintSupport(); }
+      });
+    };
+    hqPaintSupport();
     el("hqLeave").onclick = function () {
       var force = el("hqLeave").getAttribute("data-force") === "1";
       if (!force && !confirm("¿Desconectar esta computadora de Olivaw HQ?")) return;

@@ -1,0 +1,185 @@
+# -*- coding: utf-8 -*-
+"""Olivaw HQ support, this side: what a request must be before it runs, what it may read,
+and tickets end to end against the local HQ. python tools/test_hq_support.py"""
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.stdout.reconfigure(encoding="utf-8")
+os.environ["HERMES_HOME"] = tempfile.mkdtemp(prefix="olivaw-hqsup-hermes-")
+from wizard import hq as H, hq_support as S  # noqa: E402
+
+PASSED = FAILED = 0
+ADMIN = "admin-token-for-tests-0123456789"
+SECRET = "s" * 43
+
+
+def check(name, ok, info=None):
+    global PASSED, FAILED
+    if ok:
+        PASSED += 1
+    else:
+        FAILED += 1
+        print("FAIL", name, "" if info is None else repr(info)[:500])
+
+
+def frame(route, args=None, ts=None, secret=SECRET, rid=None):
+    """A request exactly as HQ's worker builds it."""
+    rid = rid or "call_%016x" % int(time.time() * 1e6)
+    args_json = json.dumps(args or {})
+    ts = int(ts or time.time())
+    return {"type": "call", "id": rid, "route": route, "args_json": args_json, "ts": ts,
+            "sig": H.sign(secret, "CALL", route, ts, (rid + "\n" + args_json).encode("utf-8"))}
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="olivaw-hqsup-")
+    try:
+        unit(tmp)
+        e2e(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("\n%d passed, %d failed" % (PASSED, FAILED))
+    sys.exit(1 if FAILED else 0)
+
+
+def unit(tmp):
+    print("=== before anything runs ===")
+    inst = os.path.join(tmp, "unit")
+    os.makedirs(inst)
+    io.open(os.path.join(inst, "VERSION"), "w").write("1.0.102\n")
+    H.save(inst, {"install_id": "ins_" + "d" * 20, "url": "http://127.0.0.1:9",
+                  "consent": dict(H.default_consent(), support_read=True)})
+    H._vault()._seal(inst, H.SECRET_KEY, SECRET)
+    ran = []
+    S.READ["prueba"] = lambda i, a: ran.append(a) or {
+        "ok": "sí", "token": "TELEGRAM_BOT_TOKEN=123456:ABCdefGhIJKlmnoPQRstuVWXyz0123456789"}
+    S.LABELS["prueba"] = "Prueba"
+
+    r = S.handle_call(inst, frame("prueba", {"x": 1}))
+    check("a request signed with this install's secret runs", r["ok"] and ran == [{"x": 1}], r)
+    check("and what it returns is redacted", "123456:ABC" not in json.dumps(r), r)
+    r = S.handle_call(inst, frame("prueba", secret="otro-secreto" * 4))
+    check("a request signed with another secret does not", not r["ok"] and r["error"] == "bad_signature")
+    f = frame("prueba")
+    f["args_json"] = '{"x": 2}'
+    check("nor one whose arguments were changed", S.handle_call(inst, f)["error"] == "bad_signature")
+    f = frame("prueba")
+    f["route"] = "diagnostico"
+    check("nor one whose route was changed", S.handle_call(inst, f)["error"] == "bad_signature")
+    check("nor an old one", S.handle_call(inst, frame("prueba", ts=time.time() - 600))["error"] == "stale")
+    f = frame("prueba", rid="call_replay")
+    S.handle_call(inst, f)
+    check("nor the same one twice", S.handle_call(inst, f)["error"] == "replayed")
+    check("a route not in the list does not exist", S.handle_call(inst, frame("borrar_todo"))["error"]
+          == "not_allowed")
+    d = H.load(inst)
+    d["consent"]["support_read"] = False
+    H.save(inst, d)
+    n = len(ran)
+    r = S.handle_call(inst, frame("prueba"))
+    check("with the switch off HERE, nothing runs, whatever HQ thinks", r["error"] == "no_consent"
+          and len(ran) == n)
+    d["consent"]["support_read"] = True
+    H.save(inst, d)
+    S.READ["lenta"] = lambda i, a: time.sleep(3) or {}
+    old = S.ROUTE_TIMEOUT_S
+    S.ROUTE_TIMEOUT_S = 1
+    r = S.handle_call(inst, frame("lenta"))
+    S.ROUTE_TIMEOUT_S = old
+    check("a route that hangs is cut off and answered", not r["ok"] and "demasiado" in r["error"], r)
+    S.READ.pop("lenta")
+    S.READ.pop("prueba")
+
+    print("=== every request is written down ===")
+    hist = S.history(inst)
+    check("the log has every request, newest first", len(hist) >= 8 and hist[0]["route"] == "lenta", hist[:2])
+    check("with a label the owner understands", any(h.get("label") == "Prueba" for h in hist))
+    check("refusals too, with the reason", any(h["error"] == "bad_signature" for h in hist))
+
+    print("=== the read routes ===")
+    check("the read list is exactly what support may see", set(S.READ) ==
+          {"estado", "diagnostico", "registros", "ajustes", "canal", "limites"}, set(S.READ))
+    r = S.handle_call(inst, frame("estado"))
+    check("estado answers", r["ok"] and r["data"]["version"] == "1.0.102", r)
+    r = S.handle_call(inst, frame("ajustes"))
+    check("ajustes answers, consent included", r["ok"] and r["data"]["hq"]["support_read"], r)
+    r = S.handle_call(inst, frame("registros", {"lineas": 5}))
+    check("registros answers, by structure", r["ok"] and "gateway" in r["data"], r)
+    src = io.open(os.path.join(ROOT, "src", "wizard", "hq_support.py"), encoding="utf-8").read()
+    check("gateway logs only through the console's structure whitelist", "log_digest" in src)
+    code = src.split('"""', 2)[2].split("# ── one request")[0]      # the routes, docstring off
+    for bad in ("state.db", "messages", "vault", "_unseal(", "workspace"):
+        check("route code never touches %s" % bad, bad not in code)
+
+    print("=== tickets, stored and deduplicated ===")
+    n = S.take_messages(inst, [{"id": "msg_1", "ticket_id": "tk_1", "text": "Hola", "subject": "x"},
+                               {"id": "msg_1", "ticket_id": "tk_1", "text": "Hola", "subject": "x"}])
+    check("a message from HQ is kept once", n == 1 and len(S.tickets(inst)[0]["messages"]) == 1)
+    check("and again from the hello: still once", S.take_messages(inst, [{"id": "msg_1", "ticket_id": "tk_1",
+                                                                         "text": "Hola"}]) == 0)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def e2e(tmp):
+    print("=== tickets end to end, against the local HQ ===")
+    port = free_port()
+    base = "http://127.0.0.1:%d" % port
+    srv = subprocess.Popen(["node", os.path.join(ROOT, "tools", "hq_dev_server.mjs"), str(port)],
+                           env=dict(os.environ, ADMIN_TOKEN=ADMIN), stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+    try:
+        srv.stdout.readline()
+        os.environ["OLIVAW_HQ_URL"] = base
+
+        def admin(method, path, body=None):
+            req = urllib.request.Request(base + path, method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Authorization": "Bearer " + ADMIN})
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())
+        inst = os.path.join(tmp, "e2e")
+        os.makedirs(inst)
+        io.open(os.path.join(inst, "VERSION"), "w").write("1.0.102\n")
+        code = admin("POST", "/admin/codes", {"customer": "Soporte prueba"})["code"]
+        check("enrolled", H.enroll(inst, code)["ok"])
+        r = S.ask(inst, "Mi bot no contesta\nDesde ayer en la tarde")
+        check("the owner asks for help", r["ok"] and r["ticket"].startswith("tk_"), r)
+        tk = r["ticket"]
+        t = admin("GET", "/admin/tickets?status=abierto")["tickets"]
+        check("HQ has it open, under the customer's name", t and t[0]["customer"] == "Soporte prueba"
+              and t[0]["messages"][0]["text"].startswith("Mi bot"), t)
+        admin("POST", "/admin/tickets/reply", {"ticket": tk, "text": "Lo reviso: ¿ves el bot en línea?"})
+        r = H.hello(inst)
+        check("HQ's answer arrives with the next hello", r["new_ticket_messages"] == 1, r)
+        th = S.tickets(inst)[0]
+        check("in the thread, after the question", [m["who"] for m in th["messages"]] == ["cliente", "hq"]
+              and th["status"] == "respondido", th)
+        r = S.reply(inst, tk, "Sí, ya contestó")
+        check("the owner answers back", r["ok"], r)
+        t = admin("GET", "/admin/tickets?ticket=" + tk)["tickets"][0]
+        check("HQ sees the whole thread, reopened", t["status"] == "abierto" and len(t["messages"]) == 3, t)
+        check("leaving with erase takes the tickets too", H.leave(inst, erase=True)["erased"] and
+              admin("GET", "/admin/tickets?ticket=" + tk)["tickets"] == [])
+    finally:
+        srv.kill()
+
+
+if __name__ == "__main__":
+    main()
