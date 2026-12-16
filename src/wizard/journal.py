@@ -255,11 +255,10 @@ def build(name, home, day, install_dir=None, port=None, files=None):
         out.append("- %d nuevos, %d modificados, %d borrados."
                    % (files.get("added", 0), files.get("modified", 0), files.get("deleted", 0)))
         n = int(files.get("skipped") or 0)
-        if n == 1:
-            out.append("- No se subió 1 archivo demasiado grande para GitHub (más de 50 MB).")
-        elif n:
-            out.append("- No se subieron %d archivos demasiado grandes para GitHub (más de "
-                       "50 MB)." % n)
+        if n:
+            out.append("- %d %s no se suben (videos, modelos, temporales o demasiado "
+                       "grandes); están listados en `.olivaw/inventario.md`."
+                       % (n, "cosa" if n == 1 else "cosas"))
         out.append("")
     return "\n".join(out)
 

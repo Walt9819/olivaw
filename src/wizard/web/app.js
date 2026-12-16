@@ -5197,7 +5197,12 @@
       'viven las conversaciones), registros y perfiles del navegador. El diario de cada noche ' +
       'dice <b>qué hizo</b> el agente, no lo que se habló. Los repositorios son siempre ' +
       '<b>privados</b>: antes de cada subida lo vuelvo a comprobar, y a uno que se haya vuelto ' +
-      'público no le subo nada.</div>' +
+      'público no le subo nada.<br><b>Qué se sube:</b> el contexto del agente (código, textos, ' +
+      'documentos, imágenes pequeñas), para que en otro equipo pueda seguir trabajando. ' +
+      'Videos, audio, modelos, comprimidos, temporales y archivos de más de 20 MB se quedan ' +
+      'aquí, y si la carpeta pasa de 1 GB se quedan también las subcarpetas más grandes. Todo ' +
+      'lo que no se sube queda listado en <code>.olivaw/inventario.md</code>, dentro del ' +
+      'respaldo.</div>' +
       '<h2>Tu cuenta de GitHub</h2>' +
       '<div class="card pad" id="bkAccount"><span class="muted small">Comprobando…</span></div>' +
       '<h2>Qué agentes se respaldan</h2>' +

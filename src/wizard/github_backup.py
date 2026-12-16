@@ -15,8 +15,14 @@ rules are written first and the code is held to them:
     the journal page, in Olivaw's own ``.olivaw/`` folder.)
   * **Secrets stay home.** The exclusions live in the backup's ``info/exclude``: ``.env``
     files, keys and certificates, databases (where conversations live), logs, browser
-    profiles, virtualenvs. Anything over 50 MB is skipped and reported - GitHub refuses
-    100 MB, and a file that size is almost never the agent's own work.
+    profiles. Never listed anywhere, not even by name.
+  * **Context, not an archive.** The backup is there so the agent can keep working on a
+    new computer: code, texts, documents, small images. Media, model weights, archives,
+    virtualenvs, nested git projects and anything over 20 MB stay home; a workspace over
+    1 GB leaves its biggest folders home too (GitHub refuses pushes over 2 GB). All of it
+    is listed - path, size, why - in ``.olivaw/inventario.md``, which IS backed up.
+  * **One backup of an agent at a time**, across processes: the console and the
+    supervisor's night share a lock file.
   * **The token never appears where another process can read it.** It is sealed in the
     operating system's keystore (the same seal the key vault uses), handed to git through
     ``GIT_CONFIG_*`` environment variables rather than the command line, and the credential
@@ -33,6 +39,7 @@ always, a personal access token can be pasted instead.
 """
 
 import base64
+import fnmatch
 import io
 import json
 import os
@@ -62,8 +69,43 @@ TOKEN_KEY = "github:token"
 SCOPE = "repo"
 DEFAULT_CLIENT_ID = "Ov23liLQf80mnxIqy57I"   # Olivaw's OAuth app (public by design); config/env win
 DEFAULT_HOUR = 3              # local time; inside the supervisor's quiet window
-MAX_FILE = 50 * 1024 * 1024
+MAX_FILE = 20 * 1024 * 1024          # a file bigger than this is data or media, not context
+MAX_TOTAL = 1024 * 1024 * 1024       # per agent; GitHub refuses pushes over 2 GB
+LOCK_STALE_S = 3 * 3600              # a backup lock older than this was left by a dead process
+INVENTORY = ".olivaw/inventario.md"
 UA = "Olivaw-backup"
+
+# What the backup is FOR: a new computer gets the agent's context - its code, texts,
+# documents, small images - and can keep working. Media, model weights, archives and
+# installable environments are not context; they are listed in the inventory instead.
+SKIP_EXT = {
+    # video
+    ".mp4": "video", ".mov": "video", ".m4v": "video", ".avi": "video", ".mkv": "video",
+    ".webm": "video", ".wmv": "video", ".flv": "video", ".mpg": "video", ".mpeg": "video",
+    ".3gp": "video", ".mts": "video",
+    # audio
+    ".wav": "audio", ".mp3": "audio", ".m4a": "audio", ".aac": "audio", ".flac": "audio",
+    ".ogg": "audio", ".opus": "audio", ".wma": "audio", ".aiff": "audio", ".aif": "audio",
+    # model weights and numeric blobs
+    ".tflite": "modelo", ".onnx": "modelo", ".pt": "modelo", ".pth": "modelo",
+    ".ckpt": "modelo", ".safetensors": "modelo", ".gguf": "modelo", ".h5": "modelo",
+    ".pb": "modelo", ".npy": "modelo", ".npz": "modelo", ".bin": "binario",
+    # archives, installers, disk images
+    ".zip": "comprimido", ".7z": "comprimido", ".rar": "comprimido", ".tar": "comprimido",
+    ".gz": "comprimido", ".tgz": "comprimido", ".bz2": "comprimido", ".xz": "comprimido",
+    ".zst": "comprimido", ".iso": "imagen de disco", ".dmg": "imagen de disco",
+    ".vhd": "imagen de disco", ".vhdx": "imagen de disco", ".msi": "instalador",
+    ".exe": "programa", ".dll": "programa",
+    # downloads that never finished
+    ".crdownload": "descarga incompleta", ".part": "descarga incompleta",
+    ".partial": "descarga incompleta", ".tmp": "temporal",
+}
+# Folders that are rebuilt, not written: never uploaded, wherever they are.
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "env", "logs",
+             "chrome-debug", "browser-profile", "site-packages", ".next", ".nuxt", ".cache",
+             ".mypy_cache", ".pytest_cache", ".ruff_cache", ".gradle", ".tox", ".vs",
+             ".parcel-cache", ".turbo"}
+TOP_SKIP = {"tmp", "temp"}           # only at the top of the workspace
 
 # Paths git must never see. Directory patterns end in "/". Written into the backup's own
 # info/exclude - never into the workspace.
@@ -76,8 +118,7 @@ EXCLUDE = (
     "token.json", "**/token.json", "*.token",
     "*.db", "*.db-*", "*.sqlite", "*.sqlite3", "*.sqlite-*",
     "*.log", "logs/",
-    "node_modules/", "__pycache__/", "*.pyc", ".venv/", "venv/", "env/",
-    "chrome-debug/", "browser-profile/", "**/Default/Cookies", "**/Default/Login Data",
+    "*.pyc", "**/Default/Cookies", "**/Default/Login Data",
     ".git/", "**/.git/",
     "Thumbs.db", ".DS_Store", "~$*",
 )
@@ -340,6 +381,8 @@ def ensure_repo(install_dir, slug, name=None, agent_name=None):
         data = load(install_dir)
         agents = data.setdefault("agents", {})
         row = agents.setdefault(slug, {})
+        if not row.get("enabled"):
+            row["enabled_at"] = time.time()
         row.update(repo=full, enabled=True)
         save(install_dir, data)
     return {"ok": True, "repo": full, "created": not exists,
@@ -351,6 +394,8 @@ def set_enabled(install_dir, slug, on):
     with _lock:
         data = load(install_dir)
         row = data.setdefault("agents", {}).setdefault(slug, {})
+        if on and not row.get("enabled"):
+            row["enabled_at"] = time.time()
         row["enabled"] = bool(on)
         save(install_dir, data)
     return {"ok": True, "enabled": bool(on)}
@@ -405,6 +450,12 @@ def _scrub(text):
 
 
 def _init(gdir, work):
+    """The backup's own git directory. One that never got a commit holds nothing worth
+    keeping - only objects from a run that failed - so it is started over clean."""
+    if os.path.isfile(os.path.join(gdir, "HEAD")):
+        rc, _o, _e = _git(["rev-parse", "--verify", "-q", "HEAD"], gdir, work)
+        if rc:
+            shutil.rmtree(gdir, ignore_errors=True)
     if not os.path.isfile(os.path.join(gdir, "HEAD")):
         os.makedirs(gdir, exist_ok=True)
         rc, _o, err = _git(["init", "-q"], gdir, work)
@@ -414,29 +465,247 @@ def _init(gdir, work):
     os.makedirs(os.path.join(gdir, "info"), exist_ok=True)
 
 
-def _big_files(work):
-    """Paths over MAX_FILE, relative and with forward slashes, skipping excluded trees."""
-    skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "env", "chrome-debug",
-            "browser-profile", "logs"}
-    out = []
+# ── what goes, and the list of what stays ────────────────────────────────────
+
+_SECRET_NAMES = tuple(p.replace("**/", "") for p in EXCLUDE
+                      if p and not p.startswith("#") and not p.endswith("/"))
+
+
+def _is_secret(name):
+    return any(fnmatch.fnmatch(name.lower(), p.lower()) for p in _SECRET_NAMES)
+
+
+def _is_env_dir(path):
+    """A Python virtualenv or a conda environment: installed, not written."""
+    return (os.path.isfile(os.path.join(path, "pyvenv.cfg"))
+            or os.path.isdir(os.path.join(path, "conda-meta")))
+
+
+def _remote_of(repo_dir):
+    """The origin of a nested git project, without any credentials in it."""
+    cfg = os.path.join(repo_dir, ".git", "config")
+    try:
+        with io.open(cfg, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    m = re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*(\S+)', text)
+    if not m:
+        return ""
+    return re.sub(r"^(\w+://)[^/@]*@", r"\1", m.group(1))
+
+
+def plan(work, max_total=None):
+    """Walk the workspace once and decide. Returns
+
+        {"dirs":  [(rel, reason, bytes, files, note)],   # folders left out
+         "files": [(rel, reason, bytes)],                # single files left out
+         "kept_bytes": n, "kept_files": n}
+
+    rel uses forward slashes. Secrets are left out by info/exclude and never listed here,
+    not even by name.
+    """
+    max_total = MAX_TOTAL if max_total is None else max_total
+    dirs_out, files_out = [], []
+    kept = {}            # dir rel ("" = root) -> [bytes, files] kept directly in it
     for root, dirs, files in os.walk(work):
-        dirs[:] = [d for d in dirs if d not in skip]
+        rel_root = os.path.relpath(root, work).replace(os.sep, "/")
+        rel_root = "" if rel_root == "." else rel_root
+        keep = []
+        for d in dirs:
+            rel = (rel_root + "/" + d) if rel_root else d
+            full = os.path.join(root, d)
+            if d.lower() in SKIP_DIRS:
+                continue                          # rebuilt anywhere; not worth a line
+            if not rel_root and d.lower() in TOP_SKIP:
+                b, n = _du(full)
+                dirs_out.append((rel, "temporal", b, n, ""))
+                continue
+            if _is_env_dir(full):
+                b, n = _du(full)
+                dirs_out.append((rel, "entorno de Python (se reinstala)", b, n, ""))
+                continue
+            if os.path.exists(os.path.join(full, ".git")):
+                b, n = _du(full)
+                dirs_out.append((rel, "otro proyecto de git", b, n, _remote_of(full)))
+                continue
+            if os.path.islink(full):
+                continue
+            keep.append(d)
+        dirs[:] = keep
         for f in files:
+            if _is_secret(f) or f.lower().endswith(".log"):
+                continue
             p = os.path.join(root, f)
             try:
-                if os.path.getsize(p) > MAX_FILE:
-                    out.append(os.path.relpath(p, work).replace(os.sep, "/"))
+                size = os.path.getsize(p)
             except OSError:
                 continue
-    return sorted(out)
+            rel = (rel_root + "/" + f) if rel_root else f
+            kind = SKIP_EXT.get(os.path.splitext(f)[1].lower())
+            if kind:
+                files_out.append((rel, kind, size))
+            elif size > MAX_FILE:
+                files_out.append((rel, "más de %d MB" % (MAX_FILE // 2 ** 20), size))
+            else:
+                k = kept.setdefault(rel_root, [0, 0])
+                k[0] += size
+                k[1] += 1
+
+    # Over the budget: leave out the biggest folders, two levels down at most, until it
+    # fits. Files at the top and Olivaw's own folder always go.
+    def subtree(prefix):
+        b = n = 0
+        for d, (kb, kn) in kept.items():
+            if d == prefix or d.startswith(prefix + "/"):
+                b += kb
+                n += kn
+        return b, n
+
+    total = sum(v[0] for v in kept.values())
+    while total > max_total:
+        # A top folder with subfolders is never dropped whole - its subfolders are the
+        # candidates; a top folder without any is a candidate itself.
+        cands = {}
+        for d in kept:
+            parts = d.split("/") if d else []
+            if not parts or parts[0] == ".olivaw":
+                continue
+            if len(parts) == 1 and any(k.startswith(d + "/") for k in kept):
+                continue
+            key = "/".join(parts[:2])
+            if key not in cands:
+                cands[key] = subtree(key)[0]
+        if not cands:
+            break
+        top = max(cands, key=lambda k: cands[k])
+        b, n = subtree(top)
+        if not b:
+            break
+        dirs_out.append((top, "demasiado grande para el respaldo", b, n, ""))
+        for d in [d for d in kept if d == top or d.startswith(top + "/")]:
+            del kept[d]
+        total -= b
+    return {"dirs": sorted(dirs_out), "files": sorted(files_out),
+            "kept_bytes": total, "kept_files": sum(v[1] for v in kept.values())}
 
 
-def _write_excludes(gdir, big):
-    lines = list(EXCLUDE) + ["", "# Olivaw: demasiado grandes para GitHub (más de 50 MB)"]
-    lines += ["/" + b for b in big]
+def _du(path):
+    b = n = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                b += os.path.getsize(os.path.join(root, f))
+                n += 1
+            except OSError:
+                pass
+    return b, n
+
+
+def _human(n):
+    for unit, size in (("GB", 2 ** 30), ("MB", 2 ** 20), ("KB", 2 ** 10)):
+        if n >= size:
+            return "%.1f %s" % (n / size, unit)
+    return "%d bytes" % n
+
+
+def _glob_escape(rel):
+    """A literal path as a gitignore pattern."""
+    out = re.sub(r"([\\*?\[\]])", r"\\\1", rel)
+    if out[:1] in ("#", "!"):
+        out = "\\" + out
+    if out.endswith(" "):
+        out = out[:-1] + "\\ "
+    return out
+
+
+def _write_excludes(gdir, pl):
+    lines = list(EXCLUDE)
+    lines += ["", "# Olivaw: se reconstruye, no se escribe"]
+    lines += ["%s/" % d for d in sorted(SKIP_DIRS)]
+    lines += ["/%s/" % d for d in sorted(TOP_SKIP)]
+    lines += ["", "# Olivaw: no es contexto (video, audio, modelos, comprimidos)"]
+    lines += ["*%s" % e for e in sorted(SKIP_EXT)]
+    lines += ["", "# Olivaw: este equipo, esta vez (la lista está en %s)" % INVENTORY]
+    lines += ["/%s/" % _glob_escape(d[0]) for d in pl["dirs"]]
+    lines += ["/%s" % _glob_escape(f[0]) for f in pl["files"]
+              if not SKIP_EXT.get(os.path.splitext(f[0])[1].lower())]
     with io.open(os.path.join(gdir, "info", "exclude"), "w", encoding="utf-8",
                  newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
+
+
+INVENTORY_MAX_FILES = 3000
+
+
+def write_inventory(work, pl, now=None):
+    """The list of what exists here and is not in the backup - so an agent restored on a
+    new computer knows those files exist, where they were, and how big."""
+    when = datetime.fromtimestamp(now or time.time()).strftime("%Y-%m-%d")
+    out = ["# Lo que hay en esta carpeta y no está en el respaldo", "",
+           "Actualizado el %s. Este respaldo lleva el trabajo del agente - código, textos, "
+           "documentos e imágenes pequeñas - para que pueda seguir trabajando en otro equipo. "
+           "Lo de abajo existe en la computadora original pero no se subió: videos, audio, "
+           "modelos, comprimidos, entornos que se reinstalan, temporales y lo que no cabía. "
+           "Si lo necesitas, pídelo a quien tenga esa computadora." % when, "",
+           "Respaldado: %d archivos, %s." % (pl["kept_files"], _human(pl["kept_bytes"])), ""]
+    if pl["dirs"]:
+        out.append("## Carpetas")
+        for rel, why, b, n, note in pl["dirs"]:
+            line = "- `%s/` — %s, %d archivo%s; %s" % (rel, _human(b), n, "" if n == 1 else "s",
+                                                     why)
+            if note:
+                line += " (%s)" % note
+            out.append(line)
+        out.append("")
+    if pl["files"]:
+        out.append("## Archivos")
+        for rel, why, b in pl["files"][:INVENTORY_MAX_FILES]:
+            out.append("- `%s` — %s, %s" % (rel, _human(b), why))
+        rest = pl["files"][INVENTORY_MAX_FILES:]
+        if rest:
+            out.append("- … y %d archivos más (%s)." % (len(rest), _human(sum(r[2] for r in rest))))
+        out.append("")
+    path = os.path.join(work, *INVENTORY.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(out) + "\n")
+    return path
+
+
+# ── one backup at a time, across processes ───────────────────────────────────
+
+def _lock_path(install_dir, slug):
+    return os.path.join(install_dir, "backups", "%s.lock" % slug)
+
+
+def _acquire(install_dir, slug):
+    """The console's "Respaldar ahora" and the supervisor's night are different processes;
+    a file lock keeps them from running one agent's backup at the same time."""
+    path = _lock_path(install_dir, slug)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, ("%d %f" % (os.getpid(), time.time())).encode("ascii"))
+            os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(path) > LOCK_STALE_S:
+                    os.remove(path)
+                    continue
+            except OSError:
+                continue
+            return False
+    return False
+
+
+def _release(install_dir, slug):
+    try:
+        os.remove(_lock_path(install_dir, slug))
+    except OSError:
+        pass
 
 
 def _changes(gdir, work):
@@ -462,9 +731,14 @@ def run(install_dir, slug, workspace, agent_name=None, profile=None, port=None, 
         if slug in _running:
             return {"ok": False, "busy": True, "detail": "Ya se está respaldando."}
         _running[slug] = {"started": time.time()}
+    if not _acquire(install_dir, slug):
+        with _lock:
+            _running.pop(slug, None)
+        return {"ok": False, "busy": True, "detail": "Ya se está respaldando."}
     try:
         return _run(install_dir, slug, workspace, agent_name, profile, port, day, log)
     finally:
+        _release(install_dir, slug)
         with _lock:
             _running.pop(slug, None)
 
@@ -506,16 +780,34 @@ def _run(install_dir, slug, workspace, agent_name, profile, port, day, log):
     day = day or date.fromtimestamp(now)
     try:
         _init(gdir, workspace)
-        big = _big_files(workspace)
-        _write_excludes(gdir, big)
+        pl = plan(workspace)
+        _write_excludes(gdir, pl)
+        write_inventory(workspace, pl, now)
+        skipped = len(pl["files"]) + len(pl["dirs"])
+        # Anything already in the backup that is now left out (a folder that outgrew the
+        # budget) comes out of the index - GitHub keeps it in the history.
+        rc, out, _e = _git(["ls-files", "-ci", "--exclude-standard", "-z"], gdir, workspace)
+        gone = [p for p in out.split("\0") if p]
+        if gone:
+            lst = os.path.join(gdir, "olivaw-gone.txt")
+            with io.open(lst, "w", encoding="utf-8", newline="") as fh:
+                fh.write("\0".join(gone) + "\0")
+            _git(["rm", "-q", "--cached", "--ignore-unmatch", "--pathspec-file-nul",
+                  "--pathspec-from-file=" + lst], gdir, workspace)
         # Stage once to count the day's files, then write the page with that count, then
         # stage the page too: the journal reports the same change set it ships with.
-        _git(["add", "-A"], gdir, workspace, timeout=1800)
+        rc, _o, err = _git(["add", "-A"], gdir, workspace, timeout=1800)
+        if rc:
+            return _fail(install_dir, slug, "git no pudo preparar los archivos: %s"
+                         % err.strip()[-240:])
         files = _changes(gdir, workspace)
-        files["skipped"] = len(big)
+        files["skipped"] = skipped
         page = journal.write(agent_name or slug, profile, workspace, day, install_dir, port,
                              files)
-        _git(["add", "-A"], gdir, workspace, timeout=1800)
+        rc, _o, err = _git(["add", "-A"], gdir, workspace, timeout=1800)
+        if rc:
+            return _fail(install_dir, slug, "git no pudo preparar los archivos: %s"
+                         % err.strip()[-240:])
         rc, _o, _e = _git(["diff", "--cached", "--quiet"], gdir, workspace)
         committed = False
         if rc != 0:
@@ -550,8 +842,9 @@ def _run(install_dir, slug, workspace, agent_name, profile, port, day, log):
                                         "GitHub)" % branch))
     if not committed:
         detail = "Sin cambios desde el último respaldo; %s está al día." % repo
-    if big:
-        detail += " No subí %d archivo%s de más de 50 MB." % (len(big), "" if len(big) == 1 else "s")
+    if skipped:
+        detail += (" Subí %s de contexto; lo que no subí (videos, modelos, temporales…) "
+                   "está listado en %s." % (_human(pl["kept_bytes"]), INVENTORY))
     _record(install_dir, slug, last_run=now, last_ok=now, last_error="", last_commit=sha.strip(),
             last_branch=branch, last_files=files, last_journal=os.path.relpath(page, workspace))
     if log:
@@ -632,21 +925,31 @@ def hour(install_dir):
 
 
 def due(install_dir, now=None):
-    """Slugs whose nightly backup has not run today and whose hour has come."""
+    """Slugs whose nightly backup has not run since tonight's hour came.
+
+    An agent turned on AFTER that hour waits for the next night - turning it on at noon
+    is not a request to start copying the workspace right then; that is what
+    "Respaldar ahora" is for. A night the computer slept through runs when it wakes."""
     now = now or time.time()
     data = load(install_dir)
     if not (data.get("account") or {}).get("login"):
         return []
     today = date.fromtimestamp(now)
-    if datetime.fromtimestamp(now).hour < hour(install_dir):
+    scheduled = time.mktime((today.year, today.month, today.day, hour(install_dir), 0, 0,
+                             0, 0, -1))
+    if now < scheduled:
         return []
     out = []
     for slug, row in (data.get("agents") or {}).items():
         if not row.get("enabled") or not row.get("repo"):
             continue
-        last = row.get("last_run")
-        if last and date.fromtimestamp(float(last)) >= today:
-            continue
+        try:
+            if float(row.get("last_run") or 0) >= scheduled:
+                continue
+            if float(row.get("enabled_at") or 0) >= scheduled:
+                continue
+        except (TypeError, ValueError):
+            pass
         out.append(slug)
     return out
 

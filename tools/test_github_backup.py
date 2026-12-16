@@ -210,8 +210,20 @@ def make_workspace():
         p = os.path.join(ws, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         io.open(p, "w", encoding="utf-8").write(text)
-    with open(os.path.join(ws, "video.mp4"), "wb") as fh:
-        fh.truncate(G.MAX_FILE + 1024)          # sparse: large on paper, instant to make
+    for rel, size in (("video.mp4", 1024), ("grande.txt", G.MAX_FILE + 1024),
+                      ("modelo.tflite", 10), ("audio/nota.WAV", 10),
+                      ("descarga.crdownload", 10), ("img/logo.png", 2048),
+                      ("docs/guia.pdf", 4096), ("tmp/basura.txt", 10),
+                      ("scratch/qrvenv/pyvenv.cfg", 10), ("scratch/qrvenv/lib/x.py", 10),
+                      ("out/proyecto/readme.md", 10)):
+        p = os.path.join(ws, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.truncate(size)                   # sparse: large on paper, instant to make
+    # A nested git project of its own: left out, its remote noted, credentials stripped.
+    git("init", "-q", os.path.join(ws, "out", "proyecto"))
+    git("remote", "add", "origin", "https://user:pw@example.com/otro.git",
+        cwd=os.path.join(ws, "out", "proyecto"))
     # The workspace is ALSO the owner's own git project, with its own remote.
     git("init", "-q", cwd=ws)
     git("remote", "add", "origin", "https://example.com/mi-proyecto.git", cwd=ws)
@@ -260,13 +272,28 @@ def test_backup(inst, gh):
                    "llave.pem", "memoria.db", "agent.log", "logs/hoy.txt",
                    "node_modules/x/index.js"):
         check("never uploaded: %s" % secret, secret not in got, sorted(got))
-    check("a file over 50 MB is not uploaded", "video.mp4" not in got)
-    check("and the result says so", "50 MB" in r["detail"], r["detail"])
+    check("a video is not uploaded", "video.mp4" not in got)
+    for rel in ("grande.txt", "scratch/qrvenv/lib/x.py", "tmp/basura.txt",
+                "out/proyecto/readme.md", "modelo.tflite", "audio/nota.WAV",
+                "descarga.crdownload"):
+        check("left home: %s" % rel, rel not in got, sorted(got))
+    check("small images and documents go", {"img/logo.png", "docs/guia.pdf"} <= got, sorted(got))
+    check("and the result points to the inventory", "inventario" in r["detail"], r["detail"])
+    inv = io.open(os.path.join(clone, ".olivaw", "inventario.md"), encoding="utf-8").read()
+    check("the inventory is in the backup and lists what stayed home",
+          all(x in inv for x in ("`video.mp4`", "`grande.txt`", "`scratch/qrvenv/`",
+                                 "`tmp/`", "`out/proyecto/`", "`modelo.tflite`")), inv)
+    check("a nested project's remote is noted, without credentials",
+          "https://example.com/otro.git" in inv and "user:pw" not in inv, inv)
+    check("secrets are never listed, not even by name",
+          not any(s in inv for s in (".env", "secrets.json", "credentials.json", "id_rsa",
+                                     "llave.pem", "memoria.db")), inv)
     check("the day's journal is in the same commit",
           ".olivaw/diario/2026-12-15.md" in got, sorted(got))
     page = io.open(os.path.join(clone, ".olivaw", "diario", "2026-12-15.md"),
                    encoding="utf-8").read()
-    check("and it reports the files it shipped with", "nuevos" in page and "50 MB" in page, page)
+    check("and it reports the files it shipped with",
+          "nuevos" in page and "inventario" in page, page)
     rc, who, _ = git("log", "-1", "--format=%an|%s", cwd=clone)
     check("committed as Olivaw, named by the day", who == "Olivaw|Respaldo del 2026-12-15", who)
 
@@ -327,12 +354,13 @@ def test_schedule(inst):
     section("the night: once a day, from the hour the owner chose")
     G.set_hour(inst, 3)
     data = G.load(inst)
-    data["agents"]["heraldo"].update(enabled=True, last_run=None)
-    data["agents"]["daneel"].update(enabled=False)       # adopted a repo above; off here
-    data["agents"]["apagado"] = {"enabled": False, "repo": "walt/x"}
-    G.save(inst, data)
     two_am = time.mktime((2026, 12, 17, 2, 0, 0, 0, 0, -1))
     four_am = time.mktime((2026, 12, 17, 4, 0, 0, 0, 0, -1))
+    data["agents"]["heraldo"].update(enabled=True, last_run=None, enabled_at=two_am - 86400)
+    data["agents"]["daneel"].update(enabled=False)       # adopted a repo above; off here
+    data["agents"]["apagado"] = {"enabled": False, "repo": "walt/x"}
+    data["agents"]["nuevo"] = {"enabled": True, "repo": "walt/n", "enabled_at": four_am - 600}
+    G.save(inst, data)
     check("nothing before the hour", G.due(inst, now=two_am) == [], G.due(inst, now=two_am))
     check("the enabled agent after it", G.due(inst, now=four_am) == ["heraldo"],
           G.due(inst, now=four_am))
@@ -340,7 +368,78 @@ def test_schedule(inst):
     data["agents"]["heraldo"]["last_run"] = four_am - 60
     G.save(inst, data)
     check("and not twice the same day", G.due(inst, now=four_am) == [])
+    noon = time.mktime((2026, 12, 17, 12, 0, 0, 0, 0, -1))
+    check("an agent turned on after tonight's hour waits for the next night",
+          "nuevo" not in G.due(inst, now=noon), G.due(inst, now=noon))
+    next_four = time.mktime((2026, 12, 18, 4, 0, 0, 0, 0, -1))
+    check("and runs then", "nuevo" in G.due(inst, now=next_four), G.due(inst, now=next_four))
+    check("a night the computer slept through runs when it wakes",
+          "heraldo" in G.due(inst, now=time.mktime((2026, 12, 18, 10, 0, 0, 0, 0, -1))))
+    G.set_enabled(inst, "apagado", True)
+    check("turning an agent on records when",
+          abs(G.load(inst)["agents"]["apagado"]["enabled_at"] - time.time()) < 5)
+    data = G.load(inst)
+    data["agents"].pop("nuevo")
+    data["agents"]["apagado"]["enabled"] = False
+    G.save(inst, data)
     check("an hour outside 0-23 is refused", not G.set_hour(inst, 27)["ok"])
+
+
+def test_budget_and_lock(inst, gh):
+    section("over the budget: the biggest folders stay home, listed")
+    ws = os.path.join(TMP, "ws-budget")
+    for rel, size in (("a.md", 100), ("big/one/x.txt", 6000), ("big/two/y.txt", 3000),
+                      ("big/notes.md", 4000), ("small/z.txt", 500),
+                      (".olivaw/diario/d.md", 50)):
+        p = os.path.join(ws, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        io.open(p, "w").write("x" * size)
+    pl = G.plan(ws, max_total=9000)
+    out = [d[0] for d in pl["dirs"]]
+    check("the biggest subfolder goes first - not its whole top folder", out == ["big/one"], out)
+    check("and then it fits", pl["kept_bytes"] <= 9000, pl["kept_bytes"])
+    pl = G.plan(ws, max_total=600)
+    out = [d[0] for d in pl["dirs"]]
+    check("top files and Olivaw's own folder always go",
+          "a.md" not in out and not any(d.startswith(".olivaw") for d in out), out)
+
+    section("one backup of an agent at a time, across processes")
+    gh.repos["walt/olivaw-heraldo"] = True
+    check("the lock is taken", G._acquire(inst, "heraldo"))
+    r = G.run(inst, "heraldo", ws, agent_name="Heraldo", profile="heraldo")
+    check("a second run is turned away while it is held", r.get("busy") and not r["ok"], r)
+    G._release(inst, "heraldo")
+    lp = G._lock_path(inst, "heraldo")
+    io.open(lp, "w").write("1 0")
+    old = time.time() - G.LOCK_STALE_S - 60
+    os.utime(lp, (old, old))
+    check("a lock left by a dead process is taken over", G._acquire(inst, "heraldo"))
+    G._release(inst, "heraldo")
+
+    section("a git dir with no commit is started over, not reused")
+    gdir = G.git_dir(inst, "vacio")
+    G._init(gdir, ws)
+    junk = os.path.join(gdir, "objects", "ab", "basura")
+    os.makedirs(os.path.dirname(junk), exist_ok=True)
+    io.open(junk, "w").write("x")
+    G._init(gdir, ws)
+    check("leftover objects from a failed run are gone", not os.path.exists(junk))
+
+    section("a failed git add is reported, not pushed past")
+    real = G._git
+
+    def fake(args, *a, **kw):
+        if args[:1] == ["add"]:
+            return 128, "", "fatal: Unable to create 'index.lock': File exists."
+        return real(args, *a, **kw)
+    G._git = fake
+    try:
+        r = G.run(inst, "heraldo", ws, agent_name="Heraldo", profile="heraldo")
+    finally:
+        G._git = real
+    check("the owner sees git's own reason", not r["ok"] and "index.lock" in r["detail"], r)
+    check("and the lock is released after a failure",
+          not os.path.exists(G._lock_path(inst, "heraldo")))
 
 
 def test_journal_privacy():
@@ -386,6 +485,7 @@ def main():
         test_repos(inst, gh)
         test_backup(inst, gh)
         test_schedule(inst)
+        test_budget_and_lock(inst, gh)
         test_journal_privacy()
         test_wiring()
     finally:
