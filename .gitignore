@@ -99,3 +99,5 @@ firebase-debug.log
 .wrangler/
 relay/worker/.wrangler/
 relay/worker/node_modules/
+limits.json
+limits_history.jsonl

@@ -135,6 +135,93 @@ def set_group_seconds(seconds, profile=None, hermes=None, home=None, log=None):
     return res
 
 
+# ── what the plugin needs to know about this machine ──────────────────────────
+
+def bridge_port(profile=None, install_dir=None):
+    from . import agents_registry  # noqa: PLC0415
+    if profile in (None, "default"):
+        return agents_registry.BASE_PORT
+    rec = agents_registry.get(profile, install_dir) or {}
+    for a in ([rec] if rec else []) + list(agents_registry.list_agents(install_dir)):
+        if (a.get("profile") or a.get("slug")) == profile and a.get("port"):
+            try:
+                return int(a["port"])
+            except (TypeError, ValueError):
+                break
+    return None
+
+
+def sync_runtime(profile=None, home=None, install_dir=None):
+    """Tell the plugin where this agent's bridge records a usage limit. Writes only on change.
+
+    The plugin runs inside Hermes and cannot import Olivaw, so the two facts it needs - the
+    install directory (where limits.json lives) and this agent's bridge port (its key in
+    it) - are handed to it in settings.json.
+    """
+    from . import agents_registry  # noqa: PLC0415
+    inst = install_dir or agents_registry.install_root()
+    port = bridge_port(profile, inst)
+    data = settings(profile, home)
+    want = {"install_dir": inst, "bridge_port": port}
+    if all(data.get(k) == v for k, v in want.items()):
+        return False
+    data.update(want)
+    try:
+        _write_settings(data, profile, home)
+    except OSError:
+        return False
+    return True
+
+
+# ── automatic continuation after a usage limit ────────────────────────────────
+
+def auto_continue(profile=None, home=None):
+    return settings(profile, home).get("auto_continue", True) is not False
+
+
+def set_auto_continue(on, profile=None, home=None):
+    data = settings(profile, home)
+    data["auto_continue"] = bool(on)
+    try:
+        _write_settings(data, profile, home)
+    except OSError as e:
+        return {"ok": False, "detail": "No pude guardar el ajuste: %s" % e}
+    return {"ok": True, "auto_continue": bool(on)}
+
+
+def pending_path(profile=None, home=None):
+    return os.path.join(plugin_dir(profile, home), "pending.json")
+
+
+def pending(profile=None, home=None):
+    """The continuations this agent has promised and not yet sent, soonest first."""
+    try:
+        with io.open(pending_path(profile, home), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    rows = [r for r in (data.values() if isinstance(data, dict) else [])
+            if isinstance(r, dict) and r.get("session_key")]
+    return sorted(rows, key=lambda r: float(r.get("resets_at", 0)))
+
+
+def cancel(session_key, profile=None, home=None):
+    """Drop one promised continuation. The plugin re-reads the file on every tick."""
+    path = pending_path(profile, home)
+    try:
+        with io.open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {"ok": True, "cancelled": False}
+    if not isinstance(data, dict) or data.pop(session_key, None) is None:
+        return {"ok": True, "cancelled": False}
+    tmp = path + ".tmp"
+    with io.open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+    return {"ok": True, "cancelled": True}
+
+
 # ── Hermes' half: steer mode and no busy bubbles ─────────────────────────────
 
 _KEY = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*(?:#.*)?$")
@@ -318,6 +405,10 @@ def ensure(profile=None, hermes=None, log=None, home=None):
     res = install(profile, home, log=log)
     if not res.get("ok"):
         return res
+    try:
+        sync_runtime(profile, home)       # read live by the plugin: no restart needed
+    except Exception:  # noqa: BLE001
+        pass
     en = enable(profile, hermes, log=log, home=home)
     if not en.get("ok"):
         return {"ok": False, "changed": res.get("changed"), "restart": False,
@@ -342,6 +433,8 @@ def status(profile=None, hermes=None, home=None):
         "group_seconds": secs,
         "grouping": secs > 0,
         "hermes_pending": [k for _, k, _ in hermes_plan(profile, hermes, home, secs)],
+        "auto_continue": auto_continue(profile, home),
+        "pending": pending(profile, home),
         "path": d,
         "version": version(),
     }

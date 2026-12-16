@@ -351,7 +351,7 @@
     { id: "gasto", scope: "agent", icon: "⏱️", label: "Conversación y gasto",
       blurb: "Cada cuánto empieza de cero",
       title: "Cuánto dura cada conversación",
-      render: function () { return unfold(secPolicy()) + secGrouping(); } },
+      render: function () { return unfold(secPolicy()) + secGrouping() + secLimits(); } },
     { id: "recuerdos", scope: "agent", icon: "🗂️", label: "Recordar conversaciones",
       blurb: "Que retome un hilo anterior",
       title: "Que recuerde y retome lo hablado",
@@ -571,6 +571,12 @@
     } else if (a.gateway_running === false) {
       warn = '<div class="callout warn"><b>Está pausado.</b> No le llega ningún mensaje, por ' +
         'ningún canal, hasta que lo reanudes.</div>';
+    } else if (a.paused) {
+      // Before "cannot think": a bridge out of quota still answers its health check, and
+      // the true sentence here is the one that says when it comes back.
+      warn = '<div class="callout warn"><b>En pausa por su límite de uso.</b> Se reinicia ' +
+        esc(a.paused.when) + '; a esa hora retoma sola lo que quedó pendiente. Los ' +
+        'mensajes que le lleguen mientras tanto reciben ese mismo aviso.</div>';
     } else if (a.gateway_running === true && a.bridge_up === false) {
       warn = '<div class="callout warn"><b>Escucha, pero no puede pensar.</b> Está atendiendo ' +
         'mensajes y su puente con el cerebro no responde en el puerto ' + esc(a.port) + '. ' +
@@ -2419,6 +2425,67 @@
         return api("grouping/set", { profile: targetProfile(), seconds: secsNow });
       }, "Guardando…").then(function () { loadGrouping(); });
     };
+  }
+
+  // ── when the brain's plan runs out ──────────────────────────────────────────
+  // The agent says so in the chat, with the time it resets, and comes back to the task by
+  // itself at that time. This card is the same promise seen from here: the switch, and each
+  // continuation it has made - cancellable, like writing "no continúes" in the chat.
+  function secLimits() {
+    return '<details open style="margin-top:14px"><summary>⏸️ Si se le acaba el límite de uso</summary>' +
+      '<p class="small muted">Cuando llega al límite de su plan (el de 5 horas o el semanal), ' +
+      'te lo dice en el chat con la hora a la que se reinicia, y <b>a esa hora retoma sola la ' +
+      'tarea</b> donde la dejó. No tienes que volver a escribirle. Si no quieres que siga, ' +
+      'escríbele «no continúes» o cancélala aquí.</p>' +
+      '<div id="limBox"><span class="muted small">Comprobando…</span></div></details>';
+  }
+
+  function limPaint(st) {
+    var box = el("limBox");
+    if (!box) return;
+    var pend = st.pending || [];
+    var rows = pend.map(function (r) {
+      return '<li><span class="ck">' + esc(r.chat || r.platform || "Conversación") +
+        ' <span class="muted">(' + esc(r.platform || "") + ')</span></span>' +
+        '<span class="cv">retoma ' + esc(r.when || "") +
+        (r.attempts > 1 ? ' · intento ' + esc(r.attempts) : '') +
+        ' <button class="btn btn-soft btn-xs" data-limcancel="' + esc(r.session_key) +
+        '">Cancelar</button></span></li>';
+    }).join("");
+    box.innerHTML =
+      (st.paused ? '<div class="callout warn small" style="margin-bottom:10px"><b>Ahora ' +
+        'mismo está en pausa.</b> Llegó a su límite de uso; se reinicia ' + esc(st.paused.when) +
+        '.</div>' : '') +
+      '<label class="row" style="gap:8px;align-items:center;margin:4px 0 10px">' +
+      '<input type="checkbox" id="limAuto"' + (st.auto_continue ? " checked" : "") + '> ' +
+      '<span>Retomar sola la tarea cuando se reinicie el límite</span></label>' +
+      (pend.length ? '<div class="small" style="margin:6px 0"><b>Tareas que va a retomar</b></div>' +
+        '<ul class="cfacts">' + rows + '</ul>'
+        : '<div class="small muted">No tiene ninguna tarea pendiente de retomar.</div>') +
+      '<span class="pill" id="limPill" style="display:none;margin-top:8px"></span>';
+    var cb = el("limAuto"), pill = el("limPill");
+    if (cb) cb.onchange = function () {
+      pill.style.display = "inline-flex";
+      runTest(null, pill, function () {
+        return api("limits/set", { profile: targetProfile(), auto_continue: cb.checked });
+      }, "Guardando…");
+    };
+    Array.prototype.forEach.call(box.querySelectorAll("[data-limcancel]"), function (b) {
+      b.onclick = function () {
+        b.disabled = true;
+        api("limits/cancel", { profile: targetProfile(),
+                               session_key: b.getAttribute("data-limcancel") })
+          .then(function () { loadLimits(); });
+      };
+    });
+  }
+
+  function loadLimits() {
+    if (!el("limBox")) return;
+    api("limits/get", { profile: targetProfile() }).then(function (st) {
+      if (st && st.ok) limPaint(st);
+      else el("limBox").innerHTML = '<span class="muted small">No pude leer este ajuste.</span>';
+    }).catch(function () {});
   }
 
   function loadGrouping() {
@@ -4272,7 +4339,7 @@
   function agentCards(rows) {
     if (!rows || !rows.length) return '<span class="muted small">Todavía no hay agentes.</span>';
     return '<div class="dashgrid">' + rows.map(function (a) {
-      var state = a.missing_profile ? "warn"
+      var state = a.missing_profile ? "warn" : a.paused ? "warn"
         : (a.gateway_running === true ? (a.bridge_up ? "ok" : "warn")
         : (a.gateway_running === false ? "off" : "warn"));
       var chans = (a.channels || []).map(function (c) {
@@ -4283,6 +4350,8 @@
         '<div class="row" style="align-items:center">' + connDot(state) +
         '<b class="grow">' + esc(a.name) + '</b>' +
         (a.is_default ? '<span class="badge">principal</span>' : '') + '</div>' +
+        (a.paused ? '<div class="small" style="margin-top:6px">⏸️ En pausa por su límite · ' +
+          'vuelve ' + esc(a.paused.when) + '</div>' : '') +
         '<div class="chchips">' + chans + '</div></div>';
     }).join("") + '</div>';
   }
@@ -4745,6 +4814,7 @@
     };
     wireEscalation();
     loadGrouping();
+    loadLimits();
   }
 
   function waStateRow(n) {
@@ -6025,6 +6095,7 @@
 
     wireEscalation();
     loadGrouping();
+    loadLimits();
 
     // Google Workspace (Gmail platform + Google Chat)
     var gwPill = el("gwPill"), gp = el("gwProv");

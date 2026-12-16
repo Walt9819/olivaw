@@ -49,6 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # broke, and a silent ModuleNotFoundError under pythonw takes the whole agent down.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from winspawn import quiet          # noqa: E402 (needs the path above)
+import usage_limits                 # noqa: E402 (same: lives beside this file)
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024  # cap materialized images (DoS / memory)
 
@@ -1340,6 +1341,66 @@ class RefusalError(RuntimeError):
     """Raised when the model declines (refusal stop reason) — triggers model fallback."""
 
 
+class LimitReached(RuntimeError):
+    """The plan's usage limit. NOT a model problem: every model on the account shares it.
+
+    Raised instead of the plain error so nothing upstream treats it like one - no retry on
+    the fallback model, no dropped session, no 500. `info` is usage_limits.parse()'s dict.
+    """
+
+    def __init__(self, info):
+        super().__init__(info.get("raw") or "usage limit reached")
+        self.info = info
+
+
+# The pause this bridge knows about. One per process: each agent has its own bridge and its
+# own brain login, so the limit is per agent here even when two agents share an account
+# (then each finds out once, which is the cheap direction to be wrong in).
+_LIMIT = {"info": None, "probed": 0.0}
+PORT = 8790          # set from --port in main(); the key under which a pause is recorded
+# While paused, launch the brain anyway this often - a plan upgrade or extra usage bought
+# mid-window is the owner's business, and it should not wait for the announced reset.
+LIMIT_PROBE_S = 600
+
+
+def _install_dir():
+    return (os.environ.get("OLIVAW_INSTALL_DIR")
+            or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _limit_now(now=None):
+    """The pause in force, or None. Clears itself once the reset has passed."""
+    info = _LIMIT["info"]
+    now = time.time() if now is None else now
+    if info and now >= float(info["resets_at"]) + usage_limits.GRACE_S:
+        _LIMIT["info"] = None
+        info = None
+    return info
+
+
+def _note_limit(info):
+    _LIMIT["info"] = info
+    _LIMIT["probed"] = time.time()
+    try:
+        usage_limits.record(_install_dir(), PORT, info, engine=ENGINE)
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not record the usage limit: %s", e)
+
+
+def _note_brain_ok():
+    if _LIMIT["info"] is not None:
+        log.info("usage limit is over: the brain answered again")
+    _LIMIT["info"] = None
+    try:
+        if usage_limits.active(_install_dir(), PORT) is not None:
+            usage_limits.clear(_install_dir(), PORT)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+BRAIN_LABEL = {"claude": "Claude", "codex": "Codex"}
+
+
 # Models that have errored as permanently unavailable (e.g. retired/removed) this
 # process. Once a model lands here we route straight to the fallback, so when Fable
 # is eventually removed the bridge keeps working on Opus with no per-turn retry cost.
@@ -1359,7 +1420,32 @@ def run_brain(prompt, model=None, effort=None, resume=None, persist=False, read_
 
     The (text, usage, session_id) contract is the engine boundary: everything above it - the
     decision protocol, session resume, fallback, streaming - is engine-agnostic and untouched.
+
+    Usage limits are recognised HERE, at the boundary, because this is the one place every
+    kind of request passes through: a known pause is answered without launching anything
+    (once every LIMIT_PROBE_S a real attempt still goes out), and a brain that says "you've
+    hit your limit" becomes LimitReached instead of an ordinary error.
     """
+    paused = _limit_now()
+    if paused and time.time() - _LIMIT["probed"] < LIMIT_PROBE_S:
+        raise LimitReached(paused)
+    try:
+        out = _run_engine(prompt, model, effort, resume, persist, read_images, image_paths)
+    except (subprocess.TimeoutExpired, RefusalError):
+        raise
+    except Exception as e:
+        info = usage_limits.parse(str(e))
+        if info:
+            _note_limit(info)
+            log.warning("usage limit: %s", info.get("raw"))
+            raise LimitReached(info) from e
+        raise
+    _note_brain_ok()
+    return out
+
+
+def _run_engine(prompt, model=None, effort=None, resume=None, persist=False, read_images=False,
+                image_paths=None):
     if ENGINE == "codex":
         if codex_engine is None:
             raise RuntimeError(
@@ -1392,6 +1478,8 @@ def run_with_fallback(build_fn, model, effort, resume=None, persist=False, read_
         return text, usage, model, sid
     except subprocess.TimeoutExpired:
         raise  # let do_POST return a clean timeout, don't burn a second long attempt
+    except LimitReached:
+        raise  # same account, same limit: the fallback model would only hit it again
     except RefusalError as e:
         if not fb or fb == model:
             raise
@@ -1713,16 +1801,31 @@ class Handler(BaseHTTPRequestHandler):
             has_images = bool(image_paths)
             _inflight_inc(); counted = True
 
+            limited = None
             if tools:
-                text, usage = self._run_decision(messages, tools, stream, req.get("model"),
-                                                 has_images, image_paths)
+                try:
+                    text, usage = self._run_decision(messages, tools, stream, req.get("model"),
+                                                     has_images, image_paths)
+                except LimitReached as lim:
+                    # The turn ENDS here, with the reason, in the chat it came from: a final
+                    # answer, not a 500 that Hermes would retry and then report in English.
+                    # The plugin inside the gateway recognises the sentence and schedules
+                    # the continuation; this side only states the facts.
+                    limited = lim.info
+                    text, usage = None, {"prompt_tokens": 0, "completion_tokens": 0,
+                                         "total_tokens": 0}
                 valid_names = {(t.get("function", t) or {}).get("name")
                                for t in tools} - {None}
-                kind, value = parse_decision(text, valid_names)
+                if limited:
+                    kind, value = "final", usage_limits.notice(
+                        limited, BRAIN_LABEL.get(ENGINE, "el cerebro"))
+                else:
+                    kind, value = parse_decision(text, valid_names)
                 # Eradicate the silent/empty "Listo." reply: if the brain's output couldn't
                 # be parsed into the protocol (phantom tool like Pixa, or malformed JSON from
                 # a large file write), try one repair and otherwise return an honest note.
-                if kind == "final" and not (value or "").strip() and (text or "").strip():
+                if (not limited and kind == "final" and not (value or "").strip()
+                        and (text or "").strip()):
                     kind, value = self._repair_decision(text, valid_names)
             else:
                 prompt = build_plain_prompt(messages)
@@ -1782,6 +1885,12 @@ class Handler(BaseHTTPRequestHandler):
         except subprocess.TimeoutExpired:
             log.error("claude subprocess timed out")
             self._send_json({"error": {"message": "claude-code timed out", "type": "timeout"}}, 500)
+        except LimitReached as lim:
+            # A plain request (a summary, a title) cannot be answered with a sentence about
+            # limits - it would become the summary. It fails, plainly, and without a trace.
+            self._send_json({"error": {"message": lim.info.get("raw") or "usage limit",
+                                       "type": "usage_limit",
+                                       "resets_at": lim.info.get("resets_at")}}, 429)
         except Exception as e:
             log.exception("request failed")
             self._send_json({"error": {"message": str(e), "type": "bridge_error"}}, 500)
@@ -1874,7 +1983,10 @@ class Handler(BaseHTTPRequestHandler):
                         "engine": ENGINE,
                     })
                     return text, usage
-                except subprocess.TimeoutExpired:
+                except (subprocess.TimeoutExpired, LimitReached):
+                    # A limit is not a broken session. Dropping the mapping here is what
+                    # made the turn after a limit start cold, with the whole conversation
+                    # re-sent - and the automatic continuation must resume THIS session.
                     raise
                 except Exception as e:
                     log.warning("resume of %s failed (%s); starting fresh session",
@@ -1956,6 +2068,8 @@ def main():
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args()
+    global PORT
+    PORT = args.port
     os.makedirs(WORKSPACE, exist_ok=True)
     server = ExclusiveHTTPServer((args.host, args.port), Handler)
     # Name the brain in the log: this line is how anyone reading bridge.log knows which engine

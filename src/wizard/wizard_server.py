@@ -78,6 +78,7 @@ else:
 # icon simply did nothing.
 from winspawn import CREATE_NEW_PROCESS_GROUP, quiet     # noqa: E402
 import intercom                                          # noqa: E402
+import usage_limits                                      # noqa: E402
 import teams                                             # noqa: E402
 import teams_advisor                                     # noqa: E402
 
@@ -237,6 +238,7 @@ def _dashboard(fast=False):
             "bridge_up": a.get("bridge_up"),
             "missing_profile": bool(a.get("missing_profile")),
             "port": a.get("port"),
+            "paused": a.get("paused"),
             "channels": snap.get("channels") or [],
         }
 
@@ -517,6 +519,22 @@ def agents_snapshot():
                 "icon": g.get("icon", "")}
 
     default["team"] = _team_badge("default")
+    # A pause for a usage limit, per bridge, from the one file the bridges write. Rides
+    # with the row like the face does: the dashboard must say "en pausa hasta las 10:30"
+    # without a call per agent, and without asking a brain that is out of quota.
+    try:
+        _paused = usage_limits.active(INSTALL_DIR)
+    except Exception:  # noqa: BLE001
+        _paused = {}
+
+    def _pause(port):
+        rec = _paused.get(str(port)) if port else None
+        if not rec:
+            return None
+        return {"kind": rec.get("kind", ""), "resets_at": rec.get("resets_at"),
+                "when": usage_limits.when(rec)}
+
+    default["paused"] = _pause(agents_registry.BASE_PORT)
     extra = []
     for a in _rows:
         slug = a.get("slug")
@@ -525,6 +543,7 @@ def agents_snapshot():
         if names.get(slug):
             row["name"] = names[slug]
         row["bridge_up"] = _bridge_up(a.get("port", 0)) if a.get("port") else False
+        row["paused"] = _pause(a.get("port"))
         running, approved, missing = _facts.get(slug, (None, [], False))
         row["gateway_running"] = running
         if missing:
@@ -1183,6 +1202,31 @@ class Handler(BaseHTTPRequestHandler):
         # Messages sent in a row become one. The window is re-read live by the plugin;
         # only switching it on or off needs the gateway to restart, and that waits for
         # the agent to be free rather than cutting off whatever it is doing.
+        # A usage limit: whether the agent comes back to the task by itself, and the
+        # continuations it has promised - each one cancellable from here, like "no
+        # continúes" in the chat.
+        if route == "limits/get":
+            prof = _target_profile(body)
+            port = olivaw_plugin.bridge_port(prof, INSTALL_DIR)
+            rec = usage_limits.active(INSTALL_DIR, port) if port else None
+            rows = []
+            for r in olivaw_plugin.pending(prof):
+                o = r.get("origin") or {}
+                rows.append({"session_key": r.get("session_key"),
+                             "platform": r.get("platform") or o.get("platform", ""),
+                             "chat": o.get("chat_name") or o.get("user_name") or "",
+                             "attempts": r.get("attempts", 1),
+                             "when": usage_limits.when(r)})
+            return {"ok": True, "auto_continue": olivaw_plugin.auto_continue(prof),
+                    "paused": ({"kind": rec.get("kind"), "when": usage_limits.when(rec),
+                                "raw": rec.get("raw", "")} if rec else None),
+                    "pending": rows}
+        if route == "limits/set":
+            return olivaw_plugin.set_auto_continue(bool(body.get("auto_continue")),
+                                                   _target_profile(body))
+        if route == "limits/cancel":
+            return olivaw_plugin.cancel(body.get("session_key") or "",
+                                        _target_profile(body))
         if route == "grouping/get":
             return {"ok": True, **olivaw_plugin.status(_target_profile(body))}
         if route == "grouping/set":

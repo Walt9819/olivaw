@@ -1240,6 +1240,67 @@ console.log("\n=== messages sent in a row: the setting is on the agent's own pag
   delete CANNED["grouping/set"];
 }
 
+// ── when the plan runs out ─────────────────────────────────────────────────────
+// The agent says it in the chat and comes back to the task by itself. The console shows
+// the same promise: the switch, the pause, and each continuation - cancellable.
+console.log("\n=== a usage limit: the pause and its promises are visible, and cancellable ===");
+{
+  CANNED["limits/get"] = {
+    ok: true, auto_continue: true,
+    paused: { kind: "5h", when: "hoy a las 10:30 p. m.", raw: "You've hit your 5-hour limit" },
+    pending: [{ session_key: "agent:main:telegram:dm:81", platform: "telegram",
+                chat: "Walt", attempts: 1, when: "hoy a las 10:30 p. m." }],
+  };
+  CALLS.length = 0;
+  OL.goSec("gasto", "daneel");
+  await new Promise((r) => setTimeout(r, 0));
+  const asked = CALLS.filter((c) => c.route === "limits/get");
+  ok("the page asks about THIS agent",
+     asked.length === 1 && asked[0].body.profile === "daneel", JSON.stringify(asked));
+  const box = htmlOf("limBox");
+  ok("it says the agent is paused right now, and until when",
+     /en pausa/i.test(box) && box.includes("10:30 p. m."), box);
+  ok("it lists the task it will come back to", box.includes("Walt") &&
+     box.includes('data-limcancel="agent:main:telegram:dm:81"'), box);
+  ok("with the switch on", /id="limAuto" checked/.test(box), box);
+
+  CALLS.length = 0;
+  getEl("limBox").querySelectorAll('[data-limcancel]')[0].onclick();
+  await new Promise((r) => setTimeout(r, 0));
+  const cancel = CALLS.filter((c) => c.route === "limits/cancel");
+  ok("cancelling sends that continuation, for this agent",
+     cancel.length === 1 && cancel[0].body.session_key === "agent:main:telegram:dm:81" &&
+     cancel[0].body.profile === "daneel", JSON.stringify(cancel));
+  ok("and the card is re-read afterwards", CALLS.some((c) => c.route === "limits/get"));
+
+  OL.goSec("gasto", "daneel");
+  await new Promise((r) => setTimeout(r, 0));
+  getEl("limAuto").checked = false;
+  CALLS.length = 0;
+  getEl("limAuto").onchange();
+  await new Promise((r) => setTimeout(r, 0));
+  const off = CALLS.filter((c) => c.route === "limits/set");
+  ok("switching it off is saved", off.length === 1 && off[0].body.auto_continue === false,
+     JSON.stringify(off));
+  delete CANNED["limits/get"];
+
+  // The dashboard: one glance must show which agent is out of quota and when it is back.
+  const dash = JSON.parse(JSON.stringify(CANNED.dashboard));
+  dash.agents = [Object.assign({}, dash.agents && dash.agents[0] || {}, {
+    slug: "default", name: "Agente principal", is_default: true, gateway_running: true,
+    bridge_up: true, channels: [],
+    paused: { kind: "5h", when: "hoy a las 10:30 p. m." } })];
+  const real = CANNED.dashboard;
+  CANNED.dashboard = dash;
+  OL.goSec("panel");
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  const cards = htmlOf("dashAgents");
+  ok("the dashboard card says the agent is paused and when it is back",
+     /En pausa por su l[ií]mite/.test(cards) && cards.includes("10:30 p. m."), cards);
+  CANNED.dashboard = real;
+}
+
 console.log("\n=== WhatsApp is a page you manage, with every number's state on it ===");
 CALLS.length = 0;
 OL.goSec("whatsapp", "daneel");

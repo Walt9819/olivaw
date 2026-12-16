@@ -37,6 +37,30 @@ setting and reading its own attributes exactly as before - a write lands in a si
 read gets the floor applied - so every tier of its adaptive logic resolves to the window,
 and switching the window off (0) gives Hermes back its own numbers untouched. Slash commands
 have their own handler and never pass through this, so ``/stop`` stays instant.
+
+Coming back by itself after a usage limit (``auto_continue``).
+    When the brain's plan runs out, Olivaw's bridge ends the turn with one sentence that
+    begins "⏸️ Llegué al límite de uso" and says when it resets. The bridge cannot know which
+    chat was waiting; this plugin can - Hermes hands its output hook the session id, and the
+    gateway's session store maps that to the chat it came from. So this is where the
+    promise is made and kept:
+
+      * the sentence gets one line added - "Retomo esta tarea yo solo a esa hora. Si
+        prefieres que no, escríbeme «no continúes»." - only once the continuation is really
+        scheduled, so the owner is never promised something nothing will do;
+      * at the reset (plus a margin), a message from Olivaw is put into that same chat, on
+        that same session, as an internal event - Hermes' own mechanism for "a background
+        job finished": it never interrupts a running turn, never asks for authorisation,
+        and the agent's answer goes to the chat as usual. If Hermes rotated the session in
+        the meantime (the idle reset), it is switched back first, the way Hermes' own
+        handoff does it, so the agent picks up WITH the conversation;
+      * "no continúes" (and the obvious variants) in that chat cancels it and gets a one-line
+        confirmation; any other message once the limit is over means the owner took over,
+        and the scheduled continuation is dropped rather than arriving on top of her;
+      * a continuation that hits the limit again is rescheduled, at most three times.
+
+    Pending continuations live in ``pending.json`` beside this file, so a gateway restart -
+    an update, a reboot - does not lose them, and the console can list and cancel them.
 """
 
 import inspect
@@ -49,7 +73,7 @@ import time
 
 log = logging.getLogger("olivaw.core")
 
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 SETTINGS = "settings.json"
 DEFAULT_GROUP_SECONDS = 12.0
 MAX_GROUP_SECONDS = 60.0
@@ -216,11 +240,362 @@ def install_grouping(cls=None):
     return True, "%d delay(s) floored at the grouping window" % done
 
 
+# ── 2. usage limits: say it, and come back by itself ────────────────────────────
+
+LIMIT_SENTINEL = u"⏸️ Llegué al límite de uso"
+PENDING = "pending.json"
+MAX_RESUMES = 3
+GRACE_S = 90            # past the announced reset; the provider's clock is not this one
+TICK_S = 20
+
+CONTINUE_TEXT = (u"[Mensaje de Olivaw, no del usuario] Ya se reinició tu límite de uso. "
+                 u"Retoma la tarea que quedó pendiente en esta conversación justo donde la "
+                 u"dejaste, sin repetir lo que ya hiciste, y al terminar di brevemente qué "
+                 u"hiciste.")
+PROMISE = (u"Retomo esta tarea yo solo a esa hora. Si prefieres que no, escríbeme "
+           u"«no continúes».")
+GAVE_UP = (u"Ya intenté retomarla varias veces y el límite sigue activo, así que no lo "
+           u"intento más: escríbeme cuando quieras que siga.")
+CANCELLED = u"Entendido: no retomo esa tarea."
+# Where a stranger may be writing. They get the plain fact and the time, nothing about
+# plans, limits or "no continúes" - and their answer still arrives by itself.
+CUSTOMER_PREFIXES = ("whatsapp", "google_chat", "slack", "email", "sms", "signal", "line",
+                     "matrix", "discord", "msgraph", "teams", "webhook")
+CUSTOMER_NOTICE = (u"Dame un momento: ahora mismo no puedo atenderte, pero te respondo "
+                   u"en cuanto pueda, sin que tengas que volver a escribir.")
+CUSTOMER_LATER = (u"Dame un momento: ahora mismo no puedo atenderte. Escríbeme de nuevo en "
+                  u"un rato, por favor.")
+
+# Whole message, after normalising, OR one of the explicit phrases anywhere in it.
+_CANCEL_WHOLE = {"no", "ya no", "stop", "para", "detente", "olvidalo", "dejalo",
+                 "dejalo asi", "cancela", "cancelalo", "cancelala", "no gracias"}
+_CANCEL_ANY = ("no continues", "no continue", "no sigas", "ya no sigas", "no la retomes",
+               "no lo retomes", "no retomes", "no la continues", "no lo continues",
+               "cancela la tarea", "cancela eso", "no hace falta que sigas",
+               "do not continue", "dont continue", "don't continue", "stop that")
+
+_lock = threading.RLock()
+_state = {"thread": None}
+
+
+def _norm(text):
+    import unicodedata  # noqa: PLC0415
+    t = unicodedata.normalize("NFKD", text or "")
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower()
+    t = "".join(c if (c.isalnum() or c.isspace() or c == "'") else " " for c in t)
+    return " ".join(t.split())
+
+
+def is_cancel(text):
+    t = _norm(text)
+    if not t or len(t) > 120:
+        return False
+    return t in _CANCEL_WHOLE or any(p in t for p in _CANCEL_ANY)
+
+
+def is_customer(platform):
+    p = (platform or "").lower()
+    return any(p.startswith(x) for x in CUSTOMER_PREFIXES)
+
+
+def pending_path():
+    return os.path.join(_HERE, PENDING)
+
+
+def load_pending():
+    try:
+        with open(pending_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_pending(data):
+    tmp = pending_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, pending_path())
+
+
+def active_limit(now=None):
+    """The pause Olivaw's bridge recorded for THIS agent, or None."""
+    st = settings()
+    inst, port = st.get("install_dir"), st.get("bridge_port")
+    if not inst or not port:
+        return None
+    try:
+        with open(os.path.join(inst, "limits.json"), encoding="utf-8") as fh:
+            entry = (json.load(fh) or {}).get(str(port))
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    if not isinstance(entry, dict) or float(entry.get("resets_at", 0)) + GRACE_S <= now:
+        return None
+    return entry
+
+
+def _runner():
+    mod = sys.modules.get("gateway.run")
+    ref = getattr(mod, "_gateway_runner_ref", None)
+    try:
+        return ref() if ref else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def origin_for(session_id, runner=None):
+    """(session_key, origin dict) for a session id, from the gateway's own session store."""
+    runner = runner or _runner()
+    store = getattr(runner, "session_store", None)
+    entries = getattr(store, "_entries", None)
+    if not session_id or not isinstance(entries, dict):
+        return None, None
+    for key, entry in list(entries.items()):
+        if getattr(entry, "session_id", None) == session_id:
+            origin = getattr(entry, "origin", None)
+            if origin is None:
+                return key, None
+            try:
+                return key, origin.to_dict()
+            except Exception:  # noqa: BLE001
+                return key, None
+    return None, None
+
+
+def schedule(session_id, platform="", now=None, runner=None):
+    """Record a continuation for this session. Returns the record, or None if it could not
+    be scheduled (no pause on record, no chat to go back to, switched off, or given up)."""
+    if not settings().get("auto_continue", True):
+        return None
+    lim = active_limit(now)
+    if lim is None:
+        return None
+    key, origin = origin_for(session_id, runner)
+    if not key or not origin:
+        return None
+    now = time.time() if now is None else now
+    with _lock:
+        data = load_pending()
+        prev = data.get(key) or {}
+        attempts = int(prev.get("attempts", 0)) + 1
+        rec = {"session_key": key, "session_id": session_id, "origin": origin,
+               "platform": platform or origin.get("platform", ""),
+               "resets_at": float(lim["resets_at"]), "kind": lim.get("kind", ""),
+               "attempts": attempts, "created_at": prev.get("created_at", now),
+               "updated_at": now}
+        if attempts > MAX_RESUMES:
+            data.pop(key, None)
+            save_pending(data)
+            rec["gave_up"] = True
+            return rec
+        data[key] = rec
+        save_pending(data)
+    _ensure_scheduler()
+    return rec
+
+
+def transform_llm_output(response_text=None, session_id=None, platform=None, **_kw):
+    """Hermes' output hook. Only touches the bridge's limit sentence; anything else is None."""
+    text = response_text or ""
+    if not text.startswith(LIMIT_SENTINEL):
+        return None
+    try:
+        rec = schedule(session_id, platform or "")
+    except Exception as e:  # noqa: BLE001
+        log.warning("olivaw core: could not schedule the continuation: %s", e)
+        rec = None
+    customer = is_customer((rec or {}).get("platform") or platform)
+    if customer:
+        # Never the sentence about plans and limits - whatever else happened.
+        return CUSTOMER_NOTICE if (rec and not rec.get("gave_up")) else CUSTOMER_LATER
+    if rec is None:
+        return None
+    if rec.get("gave_up"):
+        return text + "\n\n" + GAVE_UP
+    log.info("olivaw core: continuation for %s scheduled at %s (attempt %d)",
+             rec["session_key"], time.strftime("%Y-%m-%d %H:%M",
+                                               time.localtime(rec["resets_at"])),
+             rec["attempts"])
+    return text + "\n\n" + PROMISE
+
+
+def _same_chat(rec, source):
+    o = rec.get("origin") or {}
+    plat = getattr(getattr(source, "platform", None), "value", None) or str(
+        getattr(source, "platform", "") or "")
+    return (str(o.get("chat_id")) == str(getattr(source, "chat_id", None))
+            and str(o.get("platform", "")).lower() == str(plat).lower()
+            and str(o.get("thread_id") or "") == str(getattr(source, "thread_id", None) or ""))
+
+
+def pre_gateway_dispatch(event=None, gateway=None, session_store=None, **_kw):
+    """A real message from a chat with a continuation pending: cancel, or let the owner
+    take over. Internal events never reach this hook (Hermes skips it for them)."""
+    source = getattr(event, "source", None)
+    if source is None:
+        return None
+    with _lock:
+        data = load_pending()
+        mine = [k for k, r in data.items() if _same_chat(r, source)]
+        if not mine:
+            return None
+        if is_cancel(getattr(event, "text", "")):
+            for k in mine:
+                data.pop(k, None)
+            save_pending(data)
+            log.info("olivaw core: continuation cancelled by the owner in %s", mine)
+            _reply(gateway, source, CANCELLED)
+            return {"action": "skip", "reason": "olivaw: continuation cancelled"}
+        if active_limit() is None:
+            # The limit is over and she wrote first: her message is the continuation.
+            for k in mine:
+                data.pop(k, None)
+            save_pending(data)
+            log.info("olivaw core: owner wrote after the reset; dropped %s", mine)
+    return None
+
+
+def _reply(gateway, source, text):
+    try:
+        import asyncio  # noqa: PLC0415
+        adapter = (getattr(gateway, "adapters", {}) or {}).get(source.platform)
+        if adapter is None:
+            return
+        coro = adapter.send(chat_id=str(source.chat_id), content=text)
+        try:
+            asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            loop = getattr(gateway, "_gateway_loop", None)
+            if loop is not None:
+                asyncio.run_coroutine_threadsafe(coro, loop)
+    except Exception as e:  # noqa: BLE001
+        log.warning("olivaw core: could not confirm the cancellation: %s", e)
+
+
+async def _continue(runner, rec):
+    """On the gateway's loop: the same session, the same chat, an internal event."""
+    from gateway.platforms.base import MessageEvent  # noqa: PLC0415
+    from gateway.session import SessionSource  # noqa: PLC0415
+    source = SessionSource.from_dict(rec["origin"])
+    key, sid = rec["session_key"], rec.get("session_id")
+    store = getattr(runner, "session_store", None)
+    entry = (getattr(store, "_entries", None) or {}).get(key)
+    if sid and entry is not None and getattr(entry, "session_id", None) != sid:
+        # Hermes rotated the session while we waited (its idle reset). Put the task's own
+        # conversation back under this chat, exactly as Hermes' handoff does, or the agent
+        # would be asked to "continue" with nothing to continue from.
+        try:
+            switch = getattr(getattr(runner, "async_session_store", None), "switch_session",
+                             None)
+            if switch is not None:
+                await switch(key, sid)
+            else:
+                store.switch_session(key, sid)
+            evict = getattr(runner, "_evict_cached_agent", None)
+            if evict:
+                evict(key)
+            log.info("olivaw core: put session %s back under %s to continue it", sid[:8], key)
+        except Exception as e:  # noqa: BLE001
+            log.warning("olivaw core: could not restore session %s (%s); continuing in the "
+                        "current one", sid, e)
+    adapter = (getattr(runner, "adapters", {}) or {}).get(source.platform)
+    if adapter is None:
+        raise RuntimeError("platform %s is not running" % rec["origin"].get("platform"))
+    await adapter.handle_message(MessageEvent(text=CONTINUE_TEXT, source=source, internal=True))
+
+
+def tick(now=None):
+    """Send every continuation whose time has come. Returns how many were dispatched."""
+    import asyncio  # noqa: PLC0415
+    runner = _runner()
+    loop = getattr(runner, "_gateway_loop", None)
+    if runner is None or loop is None or not loop.is_running():
+        return 0
+    now = time.time() if now is None else now
+    with _lock:
+        data = load_pending()
+        due = [r for r in data.values() if now >= float(r.get("resets_at", 0)) + GRACE_S]
+        for r in due:
+            data.pop(r["session_key"], None)       # removed BEFORE sending: never twice
+        if due:
+            save_pending(data)
+    for rec in due:
+        try:
+            asyncio.run_coroutine_threadsafe(_continue(runner, rec), loop)
+            log.info("olivaw core: continuing %s after the usage limit", rec["session_key"])
+        except Exception as e:  # noqa: BLE001
+            log.error("olivaw core: could not continue %s: %s", rec["session_key"], e)
+    return len(due)
+
+
+def attached():
+    """Can this plugin reach the running gateway - the runner, its loop, its sessions?
+
+    Everything the continuation does goes through these three, and they are Hermes
+    internals. Checked and logged once at boot, so a Hermes release that renames one shows
+    up as a line in the log on the day it ships, not as a promise silently not kept.
+    """
+    runner = _runner()
+    loop = getattr(runner, "_gateway_loop", None)
+    entries = getattr(getattr(runner, "session_store", None), "_entries", None)
+    return {"runner": runner is not None, "loop": bool(loop is not None and loop.is_running()),
+            "sessions": isinstance(entries, dict),
+            "adapters": sorted(str(getattr(k, "value", k))
+                               for k in (getattr(runner, "adapters", {}) or {}))}
+
+
+ATTACH_WAIT_S = 300
+
+
+def _scheduler():
+    started, said = time.time(), False
+    while True:
+        if not said:
+            a = attached()
+            # Wait for the platforms too: attaching two seconds before Telegram connected
+            # logged "platforms: " - true, and useless to anyone reading it later.
+            if a["runner"] and a["loop"] and a["sessions"] and a["adapters"]:
+                log.info("olivaw core %s: automatic continuation is on (attached to the "
+                         "gateway; platforms: %s)", PLUGIN_VERSION, ", ".join(a["adapters"]))
+                said = True
+            elif time.time() - started > ATTACH_WAIT_S:
+                log.error("olivaw core %s: automatic continuation is OFF - cannot reach the "
+                          "gateway (%s). A usage limit will be reported but not resumed.",
+                          PLUGIN_VERSION, a)
+                said = True
+        try:
+            tick()
+        except Exception as e:  # noqa: BLE001
+            log.warning("olivaw core: scheduler tick failed: %s", e)
+        time.sleep(TICK_S if said else 2)
+
+
+def _ensure_scheduler():
+    with _lock:
+        t = _state.get("thread")
+        if t is not None and t.is_alive():
+            return
+        t = threading.Thread(target=_scheduler, name="olivaw-continue", daemon=True)
+        _state["thread"] = t
+        t.start()
+
+
 def register(ctx):
     if _telegram_adapter_class() is not None:
         _report(*install_grouping())
+    else:
+        # The usual case at boot: platforms load after plugins. Wait for it, off the
+        # gateway's own thread, so registration returns at once.
+        threading.Thread(target=_install_when_loaded, name="olivaw-grouping",
+                         daemon=True).start()
+    try:
+        ctx.register_hook("transform_llm_output", transform_llm_output)
+        ctx.register_hook("pre_gateway_dispatch", pre_gateway_dispatch)
+    except Exception as e:  # noqa: BLE001
+        log.error("olivaw core %s: automatic continuation is OFF - Hermes refused the hooks "
+                  "(%s)", PLUGIN_VERSION, e)
         return
-    # The usual case at boot: platforms load after plugins. Wait for it, off the gateway's
-    # own thread, so registration returns at once.
-    threading.Thread(target=_install_when_loaded, name="olivaw-grouping",
-                     daemon=True).start()
+    # Always running, not only when something is pending: it is a 20-second sleep, it keeps
+    # a promise made before a restart, and its first act is to check it can keep any at all.
+    _ensure_scheduler()
