@@ -1301,6 +1301,85 @@ console.log("\n=== a usage limit: the pause and its promises are visible, and ca
   CANNED.dashboard = real;
 }
 
+// ── the GitHub backup ──────────────────────────────────────────────────────────
+// The first thing that sends an agent's files to a third party: the page leads with what
+// never leaves, every agent starts off, and the token never sits in the page.
+console.log("\n=== the GitHub backup: login, then agent by agent ===");
+{
+  CANNED["backup/status"] = { ok: true, linked: false, app: true, hour: 3, account: {},
+                              agents: {}, targets: [] };
+  CANNED["backup/login/start"] = { ok: true, flow: "f1", user_code: "ABCD-1234",
+                                   verification_uri: "https://github.com/login/device" };
+  CALLS.length = 0;
+  OL.goSec("respaldo", "default");
+  await new Promise((r) => setTimeout(r, 0));
+  const page = getEl("panel")._html;
+  ok("the page says first what never leaves this computer",
+     /nunca sale/.test(page) && page.includes(".env") && /privados/.test(page), page.slice(0, 400));
+  const acct = htmlOf("bkAccount");
+  ok("not linked: a 'log in with GitHub' button", acct.includes('id="bkLogin"'), acct);
+  ok("and a token as the fallback", acct.includes('id="bkToken"') &&
+     acct.includes('type="password"'), acct);
+  CALLS.length = 0;
+  getEl("bkLogin").onclick();
+  await new Promise((r) => setTimeout(r, 0));
+  ok("pressing it asks for a device code", CALLS.some((c) => c.route === "backup/login/start"));
+  ok("and shows the code to type on github.com", htmlOf("bkCode").includes("ABCD-1234") &&
+     htmlOf("bkCode").includes("github.com/login/device"), htmlOf("bkCode"));
+  clearTimeout(OL.BK && OL.BK.timer);
+
+  CANNED["backup/status"] = { ok: true, linked: false, app: false, hour: 3, account: {},
+                              agents: {}, targets: [] };
+  OL.goSec("respaldo", "default");
+  await new Promise((r) => setTimeout(r, 0));
+  const noapp = htmlOf("bkAccount");
+  ok("with no app configured, the token form is the one shown, open",
+     !noapp.includes('id="bkLogin"') && /<details[^>]*open/.test(noapp), noapp);
+  getEl("bkToken").value = "ghp_secret_value_1234567890abcdef";
+  CALLS.length = 0;
+  CANNED["backup/token"] = { ok: true, detail: "Conectado a GitHub como walt." };
+  getEl("bkTokenSave").onclick.call(getEl("bkTokenSave"));
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  const sent = CALLS.filter((c) => c.route === "backup/token");
+  ok("the pasted token is sent once", sent.length === 1 &&
+     sent[0].body.token === "ghp_secret_value_1234567890abcdef", JSON.stringify(sent));
+  ok("and wiped from the page afterwards", getEl("bkToken").value === "");
+
+  CANNED["backup/status"] = {
+    ok: true, linked: true, app: true, hour: 3, account: { login: "walt", via: "app" },
+    agents: { heraldo: { enabled: true, repo: "walt/olivaw-heraldo", last_ok: 1797400000,
+                         last_commit: "abc1234" } },
+    targets: [{ slug: "default", workspace: "C:/ws/main", repo_default: "olivaw-default" },
+              { slug: "heraldo", workspace: "C:/ws/heraldo", repo_default: "olivaw-heraldo" }] };
+  CALLS.length = 0;
+  OL.goSec("respaldo", "default");
+  await new Promise((r) => setTimeout(r, 0));
+  ok("linked: it names the account", htmlOf("bkAccount").includes("walt"), htmlOf("bkAccount"));
+  const ag = htmlOf("bkAgents");
+  ok("every agent is listed, and one not turned on is OFF",
+     ag.includes('data-bkon="default"') && !/data-bkon="default" checked/.test(ag), ag);
+  ok("an agent turned on shows its private repository and last backup",
+     /data-bkon="heraldo" checked/.test(ag) && ag.includes("walt/olivaw-heraldo") &&
+     ag.includes("abc1234"), ag);
+  ok("and the folder that is backed up", ag.includes("C:/ws/heraldo"), ag);
+  const cbs = getEl("bkAgents").querySelectorAll('[data-bkon="default"]');
+  cbs[0].checked = true;
+  CALLS.length = 0;
+  cbs[0].onchange();
+  await new Promise((r) => setTimeout(r, 0));
+  const en = CALLS.filter((c) => c.route === "backup/enable");
+  ok("turning one on asks the server to create its repository",
+     en.length === 1 && en[0].body.slug === "default" && en[0].body.on === true, JSON.stringify(en));
+  CALLS.length = 0;
+  getEl("bkAgents").querySelectorAll('[data-bkrun="heraldo"]')[0].onclick();
+  await new Promise((r) => setTimeout(r, 0));
+  ok("'Respaldar ahora' starts that agent's backup",
+     CALLS.some((c) => c.route === "backup/run" && c.body.slug === "heraldo"),
+     JSON.stringify(CALLS.map((c) => c.route)));
+  for (const k of ["backup/status", "backup/login/start", "backup/token"]) delete CANNED[k];
+}
+
 console.log("\n=== WhatsApp is a page you manage, with every number's state on it ===");
 CALLS.length = 0;
 OL.goSec("whatsapp", "daneel");

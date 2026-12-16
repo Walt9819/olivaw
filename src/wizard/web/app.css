@@ -865,3 +865,11 @@ li.bad .boot-tick{background:var(--warn); border-color:var(--warn); color:#fff;
 .usestats{display:flex; flex-wrap:wrap; gap:18px; margin-top:8px}
 .usestat{display:flex; flex-direction:column; min-width:72px}
 .usestat b{font-size:17px; line-height:1.2}
+
+/* ── GitHub backup ───────────────────────────────────────────────────────────
+   The device-flow code is the one thing on that screen the owner has to copy by eye
+   into another window, so it is set large and spaced, in a monospace that keeps
+   0/O and 1/I apart. */
+.bkcode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:26px;
+  letter-spacing:.18em; font-weight:700; margin:10px 0; user-select:all}
+.bklist li:last-child{border-bottom:none !important}

@@ -26,6 +26,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -87,6 +88,10 @@ try:
     from wizard import olivaw_plugin as _oplug
 except Exception:  # noqa: BLE001
     _oplug = None
+try:
+    from wizard import github_backup as _gbackup
+except Exception:  # noqa: BLE001
+    _gbackup = None
 try:
     from wizard import session_health as _session
 except Exception:  # noqa: BLE001
@@ -1526,6 +1531,42 @@ def _ensure_olivaw_plugin():
             log(f"olivaw plugin: {r['profile']} is not fully set up: {r.get('detail', '')}")
 
 
+_backup_state = {"thread": None}
+
+
+def _maybe_backup():
+    """Each agent's nightly GitHub backup, once its hour has come. Off unless the owner
+    turned it on for that agent - `due()` returns nothing otherwise.
+
+    On its own thread: a first push of a large workspace takes minutes, and this loop is
+    what keeps every agent alive. One pass at a time; the next loop tick finds it running
+    and leaves it alone.
+    """
+    if not _gbackup:
+        return
+    t = _backup_state.get("thread")
+    if t is not None and t.is_alive():
+        return
+    try:
+        if not _gbackup.due(INSTALL_DIR):
+            return
+    except Exception as e:  # noqa: BLE001
+        log(f"backup: could not check what is due: {e}")
+        return
+
+    def work():
+        try:
+            for slug, r in _gbackup.run_due(INSTALL_DIR, log=log):
+                if not r.get("ok"):
+                    log(f"backup: {slug} - {r.get('detail', '')}")
+        except Exception as e:  # noqa: BLE001
+            log(f"backup: the nightly pass failed: {e}")
+
+    t = threading.Thread(target=work, name="olivaw-backup", daemon=True)
+    _backup_state["thread"] = t
+    t.start()
+
+
 def _ensure_browser_skill():
     """Tell every agent it can browse. Never changes which browser it drives.
 
@@ -1853,6 +1894,8 @@ def main():
                 # hour; for one that already has it this is a few file reads.
                 _ensure_olivaw_plugin()
                 _ensure_browser_labels(stamp=True)
+            # A file read when nothing is due; see _maybe_backup.
+            _maybe_backup()
         except Exception as e:
             log(f"supervisor loop error: {e}")
         time.sleep(15)

@@ -406,6 +406,11 @@
       lead: "Lo que tu agente recuerda son notas de texto. En Obsidian puedes leerlas, " +
             "corregirlas y ver cómo se conectan.",
       render: function () { return secVault(true); } },
+    { id: "respaldo", scope: "team", icon: "☁️", label: "Respaldo en GitHub",
+      title: "Respaldo en GitHub",
+      lead: "Cada noche, la carpeta de trabajo de cada agente y su diario del día se suben a " +
+            "un repositorio <b>privado</b> de tu GitHub. Lo enciendes agente por agente.",
+      render: secBackup, wire: eBackup },
     { id: "cerebro", scope: "team", icon: "⚙️", label: "El cerebro y Hermes",
       title: "El cerebro y el motor",
       lead: "Quién razona por tus agentes y qué ejecuta sus acciones. Es <b>compartido</b>: " +
@@ -5179,6 +5184,193 @@
   }
 
   // The long-term memory, seen from the owner's side: can HE open it?
+  // ── the GitHub backup ─────────────────────────────────────────────────────
+  // The first thing in Olivaw that sends an agent's files to a third party, so the page says
+  // first what never leaves, and every agent starts OFF. The login is GitHub's own: a short
+  // code typed on github.com (with a pasted token as the fallback), and the token is kept in
+  // this computer's keystore, never on this page. See wizard/github_backup.py.
+  var BK = { st: null, flow: null, timer: null, watch: null };
+
+  function secBackup() {
+    return '<div class="callout small" style="margin-bottom:14px"><b>Qué nunca sale de este ' +
+      'equipo:</b> archivos <code>.env</code>, llaves y certificados, bases de datos (ahí ' +
+      'viven las conversaciones), registros y perfiles del navegador. El diario de cada noche ' +
+      'dice <b>qué hizo</b> el agente, no lo que se habló. Los repositorios son siempre ' +
+      '<b>privados</b>: antes de cada subida lo vuelvo a comprobar, y a uno que se haya vuelto ' +
+      'público no le subo nada.</div>' +
+      '<h2>Tu cuenta de GitHub</h2>' +
+      '<div class="card pad" id="bkAccount"><span class="muted small">Comprobando…</span></div>' +
+      '<h2>Qué agentes se respaldan</h2>' +
+      '<div class="card pad" id="bkAgents"><span class="muted small">Comprobando…</span></div>';
+  }
+
+  function eBackup() { loadBackup(); }
+
+  function loadBackup() {
+    if (!el("bkAccount")) return;
+    api("backup/status", {}).then(function (st) {
+      if (!st || !st.ok) {
+        el("bkAccount").innerHTML = '<span class="muted small">No pude leer el respaldo.</span>';
+        return;
+      }
+      BK.st = st;
+      bkPaintAccount(st);
+      bkPaintAgents(st);
+      // A backup started here keeps running after the button; watch it until it is done.
+      var busy = Object.keys(st.agents || {}).some(function (k) { return st.agents[k].running; });
+      clearTimeout(BK.watch);
+      if (busy) BK.watch = setTimeout(loadBackup, 4000);
+    }).catch(function () {});
+  }
+
+  function bkPaintAccount(st) {
+    var box = el("bkAccount");
+    if (!box) return;
+    if (st.linked) {
+      var a = st.account || {};
+      box.innerHTML = '<div class="row" style="align-items:center">' + connDot("ok") +
+        '<div class="grow">Conectado a GitHub como <b>' + esc(a.login || "") + '</b>' +
+        '<div class="small muted">' + (a.via === "token" ? "Con un token que pegaste." :
+          "Con la app de Olivaw.") + ' El acceso está guardado en el llavero de este ' +
+        'equipo.</div></div>' +
+        '<button class="btn btn-soft btn-sm" id="bkUnlink">Desconectar</button></div>' +
+        '<label class="field" style="margin-top:12px"><span class="lab">Respaldar cada noche a ' +
+        'las <span class="hint">0–23 h</span></span><input type="number" id="bkHour" min="0" ' +
+        'max="23" step="1" value="' + esc(st.hour) + '"></label>' +
+        '<span class="pill" id="bkPill" style="display:none"></span>';
+      el("bkUnlink").onclick = function () {
+        api("backup/unlink", {}).then(loadBackup);
+      };
+      el("bkHour").onchange = function () {
+        var p = el("bkPill");
+        p.style.display = "inline-flex";
+        runTest(null, p, function () {
+          return api("backup/hour", { hour: parseInt(el("bkHour").value, 10) });
+        }, "Guardando…");
+      };
+      return;
+    }
+    var app = !!st.app;
+    box.innerHTML =
+      (app ? '<button class="btn btn-primary" id="bkLogin">Iniciar sesión con GitHub</button>' +
+        '<div id="bkCode" style="margin-top:12px"></div>' : '') +
+      '<details style="margin-top:12px"' + (app ? '' : ' open') + '><summary>' +
+      (app ? '¿Prefieres pegar un token?' : 'Conectar con un token de GitHub') + '</summary>' +
+      '<p class="small muted">En GitHub: <b>Settings → Developer settings → Personal access ' +
+      'tokens</b>. Uno clásico con el permiso <code>repo</code>, o uno «fine-grained» con ' +
+      'acceso de lectura y escritura a <i>Contents</i> y <i>Administration</i>. Se guarda en el ' +
+      'llavero de este equipo; no vuelve a mostrarse.</p>' +
+      '<label class="field"><span class="lab">Token</span>' +
+      '<input type="password" id="bkToken" autocomplete="off" placeholder="ghp_… o github_pat_…">' +
+      '</label><button class="btn btn-soft btn-sm" id="bkTokenSave">Conectar</button> ' +
+      '<span class="pill" id="bkTokPill" style="display:none"></span></details>';
+    if (el("bkLogin")) el("bkLogin").onclick = bkStartLogin;
+    el("bkTokenSave").onclick = function () {
+      var p = el("bkTokPill"), t = el("bkToken");
+      p.style.display = "inline-flex";
+      runTest(this, p, function () { return api("backup/token", { token: t.value }); },
+              "Comprobando con GitHub…").then(function (r) {
+        t.value = "";                         // never left sitting in the page
+        if (r && r.ok) loadBackup();
+      });
+    };
+  }
+
+  function bkStartLogin() {
+    var box = el("bkCode"), b = el("bkLogin");
+    b.disabled = true;
+    api("backup/login/start", {}).then(function (r) {
+      if (!r || !r.ok) {
+        box.innerHTML = '<div class="callout err small">' + esc((r && r.detail) || "No pude empezar.") + '</div>';
+        b.disabled = false;
+        return;
+      }
+      BK.flow = r.flow;
+      box.innerHTML = '<div class="callout small">Abre <a href="' + esc(r.verification_uri) +
+        '" target="_blank" rel="noopener">' + esc(r.verification_uri) + '</a> y escribe este ' +
+        'código:<div class="bkcode">' + esc(r.user_code) + '</div>Yo me doy cuenta solo ' +
+        'cuando lo aceptes.</div>';
+      try { window.open(r.verification_uri, "_blank", "noopener"); } catch (e) { /* popup blocked */ }
+      bkPoll();
+    });
+  }
+
+  function bkPoll() {
+    clearTimeout(BK.timer);
+    if (!BK.flow) return;
+    BK.timer = setTimeout(function () {
+      api("backup/login/poll", { flow: BK.flow }).then(function (r) {
+        if (r && r.ok && r.state === "pending") { bkPoll(); return; }
+        BK.flow = null;
+        if (r && r.ok) { toast(r.detail || "Conectado a GitHub"); loadBackup(); return; }
+        var box = el("bkCode");
+        if (box) box.innerHTML = '<div class="callout err small">' +
+          esc((r && r.detail) || "No se completó.") + '</div>';
+        if (el("bkLogin")) el("bkLogin").disabled = false;
+      });
+    }, 5000);
+  }
+
+  function bkWhen(t) {
+    if (!t) return "";
+    var d = new Date(t * 1000);
+    return d.toLocaleDateString("es-MX", { day: "numeric", month: "short" }) + " " +
+      d.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function bkPaintAgents(st) {
+    var box = el("bkAgents");
+    if (!box) return;
+    if (!st.linked) {
+      box.innerHTML = '<span class="muted small">Primero conecta tu cuenta de GitHub.</span>';
+      return;
+    }
+    box.innerHTML = '<ul class="cfacts bklist">' + (st.targets || []).map(function (t) {
+      var row = (st.agents || {})[t.slug] || {};
+      var a = agentBySlug(t.slug) || { slug: t.slug };
+      var on = !!row.enabled && !!row.repo;
+      var last = row.running ? '<span class="pill load"><span class="spinner"></span>Respaldando…</span>'
+        : row.last_error ? '<span class="small" style="color:var(--err)">' + esc(row.last_error) + '</span>'
+        : row.last_ok ? '<span class="small muted">Último respaldo: ' + esc(bkWhen(row.last_ok)) +
+          (row.last_commit ? ' · ' + esc(row.last_commit) : '') + '</span>'
+        : on ? '<span class="small muted">Todavía no se ha respaldado.</span>' : '';
+      return '<li style="display:block;padding:10px 0;border-bottom:1px solid var(--line-2)">' +
+        '<div class="row" style="align-items:center;gap:10px">' +
+        '<input type="checkbox" data-bkon="' + esc(t.slug) + '"' + (on ? " checked" : "") + '>' +
+        '<b class="grow">' + esc(agentLabel(a)) + '</b>' +
+        (on ? '<button class="btn btn-soft btn-xs" data-bkrun="' + esc(t.slug) + '"' +
+          (row.running ? " disabled" : "") + '>Respaldar ahora</button>' : '') + '</div>' +
+        '<div class="small muted" style="margin:4px 0 4px 26px">Repositorio: ' +
+        (on ? '<b>' + esc(row.repo) + '</b> (privado)' :
+          '<input type="text" data-bkrepo="' + esc(t.slug) + '" value="' +
+          esc(row.repo ? row.repo.split("/").pop() : t.repo_default) + '" style="width:220px">') +
+        '<div>Carpeta: <span class="mono">' + esc(t.workspace) + '</span></div></div>' +
+        '<div style="margin-left:26px">' + last + '</div></li>';
+    }).join("") + '</ul><span class="pill" id="bkAgPill" style="display:none"></span>';
+
+    Array.prototype.forEach.call(box.querySelectorAll("[data-bkon]"), function (cb) {
+      cb.onchange = function () {
+        var slug = cb.getAttribute("data-bkon"), p = el("bkAgPill");
+        var repo = box.querySelector('[data-bkrepo="' + slug + '"]');
+        var a = agentBySlug(slug) || { slug: slug };
+        p.style.display = "inline-flex";
+        runTest(null, p, function () {
+          return api("backup/enable", { slug: slug, on: cb.checked,
+                                        repo: repo ? repo.value : "", name: agentLabel(a) });
+        }, cb.checked ? "Creando el repositorio privado…" : "Guardando…").then(loadBackup);
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-bkrun]"), function (b) {
+      b.onclick = function () {
+        b.disabled = true;
+        api("backup/run", { slug: b.getAttribute("data-bkrun") }).then(function (r) {
+          toast((r && r.detail) || "Respaldando…");
+          setTimeout(loadBackup, 600);
+        });
+      };
+    });
+  }
+
   function secVault(bare) {
     return (bare ? '' :
       '<h2 style="margin-top:26px">Memoria en Obsidian</h2>' +

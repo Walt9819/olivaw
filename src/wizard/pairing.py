@@ -175,7 +175,10 @@ ROUTES = {
 NEVER = ("phone/", "provider/", "telegram/", "obsidian/", "rescue/", "workspace/",
          "selfcare/",
          "images/", "session/login", "session/verify", "numbers/add", "numbers/remove",
-         "numbers/main", "check", "teams/apply", "agent/delete")
+         "numbers/main", "check", "teams/apply", "agent/delete",
+         # The GitHub link holds a token and decides what leaves this machine; it is set
+         # up at the computer, like the key vault, never from a contact point.
+         "backup/")
 
 _NAME_RE = re.compile(r"^[\w .\-()À-ɏ]{1,%d}$" % NAME_MAX, re.UNICODE)
 

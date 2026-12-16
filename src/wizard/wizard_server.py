@@ -47,7 +47,7 @@ if __package__ in (None, ""):
                         channels, checks,
                         config_writer, browser_label, connections, context_policy,
                         cron_patch, cronjobs, hermes_ctl, image_setup, numbers, obsidian,
-                        olivaw_plugin,
+                        github_backup, olivaw_plugin,
                         pairing, proposals, providers, relay_client, remote, renaming,
                         rescue, selfcare, session_health, talk, talk_access, talk_turns,
                         telegram_health,
@@ -61,8 +61,8 @@ else:
     from . import (agent_info, agents_registry, avatars, browser_setup,
                    channels, checks,
                    config_writer, browser_label, connections, context_policy, cron_patch,
-                   cronjobs, hermes_ctl, image_setup, numbers, obsidian, olivaw_plugin,
-                   pairing,
+                   cronjobs, github_backup, hermes_ctl, image_setup, numbers, obsidian,
+                   olivaw_plugin, pairing,
                    proposals, providers, relay_client, remote, renaming, rescue,
                    selfcare, session_health, talk, talk_access, talk_turns,
                    telegram_health, telegram_setup,
@@ -1202,6 +1202,36 @@ class Handler(BaseHTTPRequestHandler):
         # Messages sent in a row become one. The window is re-read live by the plugin;
         # only switching it on or off needs the gateway to restart, and that waits for
         # the agent to be free rather than cutting off whatever it is doing.
+        # ── the GitHub backup ─────────────────────────────────────────────────
+        # Desktop only (pairing.NEVER has "backup/"): it holds a token and decides what
+        # leaves this machine. Off for every agent until the owner turns it on.
+        if route == "backup/status":
+            st = github_backup.status(INSTALL_DIR)
+            st["targets"] = [{"slug": t["slug"], "workspace": t["workspace"],
+                              "repo_default": github_backup.default_repo_name(t["slug"])}
+                             for t in github_backup.targets(INSTALL_DIR)]
+            return {"ok": True, **st}
+        if route == "backup/login/start":
+            return github_backup.device_start(INSTALL_DIR)
+        if route == "backup/login/poll":
+            return github_backup.device_poll(INSTALL_DIR, body.get("flow") or "")
+        if route == "backup/token":
+            return github_backup.set_token(INSTALL_DIR, body.get("token") or "")
+        if route == "backup/unlink":
+            return github_backup.unlink(INSTALL_DIR)
+        if route == "backup/hour":
+            return github_backup.set_hour(INSTALL_DIR, body.get("hour"))
+        if route == "backup/enable":
+            slug = (body.get("slug") or "").strip().lower()
+            if slug != "default" and not _safe_slug(slug):
+                return {"ok": False, "detail": "Identificador de agente inválido."}
+            if not body.get("on"):
+                return github_backup.set_enabled(INSTALL_DIR, slug, False)
+            return github_backup.ensure_repo(INSTALL_DIR, slug, body.get("repo") or None,
+                                             body.get("name") or slug)
+        if route == "backup/run":
+            return self._backup_now((body.get("slug") or "").strip().lower())
+
         # A usage limit: whether the agent comes back to the task by itself, and the
         # continuations it has promised - each one cancellable from here, like "no
         # continúes" in the chat.
@@ -2160,6 +2190,25 @@ class Handler(BaseHTTPRequestHandler):
         out.update(res)
         out["activation"] = activation
         return out
+
+    def _backup_now(self, slug):
+        """"Respaldar ahora": started here, finished on its own thread; the console reads
+        the outcome from backup/status like it reads the nightly one."""
+        found = {t["slug"]: t for t in github_backup.targets(INSTALL_DIR)}
+        t = found.get(slug)
+        if not t:
+            return {"ok": False, "detail": "No encuentro ese agente."}
+
+        def work():
+            try:
+                github_backup.run(INSTALL_DIR, slug, t["workspace"], t["name"], t["profile"],
+                                  t["port"])
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=work, name="olivaw-backup-now", daemon=True).start()
+        return {"ok": True, "started": True,
+                "detail": "Respaldando… puede tardar unos minutos la primera vez."}
 
     def _reconnect(self, body):
         """Stop this agent's gateway, start it, wait for it, and report what came back.
