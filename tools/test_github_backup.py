@@ -120,7 +120,11 @@ def setup():
 def test_login(inst, gh):
     section("logging in: the GitHub app's short code, or a pasted token")
     os.environ.pop("OLIVAW_GITHUB_CLIENT_ID", None)
+    check("a fresh install has Olivaw's own app, so the login button is there",
+          G.client_id(inst) == "Ov23liLQf80mnxIqy57I" and G.status(inst)["app"])
+    shipped, G.DEFAULT_CLIENT_ID = G.DEFAULT_CLIENT_ID, ""
     r = G.device_start(inst)
+    G.DEFAULT_CLIENT_ID = shipped
     check("without an app configured it says so and points to the token",
           not r["ok"] and r.get("no_app"), r)
     os.environ["OLIVAW_GITHUB_CLIENT_ID"] = "Iv1.olivaw"
