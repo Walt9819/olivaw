@@ -47,7 +47,7 @@ if __package__ in (None, ""):
                         channels, checks,
                         config_writer, browser_label, connections, context_policy,
                         cron_patch, cronjobs, hermes_ctl, image_setup, numbers, obsidian,
-                        github_backup, olivaw_plugin,
+                        github_backup, hq, olivaw_plugin,
                         pairing, proposals, providers, relay_client, remote, renaming,
                         rescue, selfcare, session_health, talk, talk_access, talk_turns,
                         telegram_health,
@@ -61,7 +61,7 @@ else:
     from . import (agent_info, agents_registry, avatars, browser_setup,
                    channels, checks,
                    config_writer, browser_label, connections, context_policy, cron_patch,
-                   cronjobs, github_backup, hermes_ctl, image_setup, numbers, obsidian,
+                   cronjobs, github_backup, hermes_ctl, hq, image_setup, numbers, obsidian,
                    olivaw_plugin, pairing,
                    proposals, providers, relay_client, remote, renaming, rescue,
                    selfcare, session_health, talk, talk_access, talk_turns,
@@ -1231,6 +1231,26 @@ class Handler(BaseHTTPRequestHandler):
                                              body.get("name") or slug)
         if route == "backup/run":
             return self._backup_now((body.get("slug") or "").strip().lower())
+
+        # ── Olivaw HQ ────────────────────────────────────────────────────────
+        # Desktop only (pairing.NEVER has "hq/"): what this computer shares with HQ,
+        # and what HQ may do here, is decided at the computer.
+        if route == "hq/status":
+            return {"ok": True, **hq.status(INSTALL_DIR)}
+        if route == "hq/enroll":
+            return hq.enroll(INSTALL_DIR, body.get("code") or "")
+        if route == "hq/consent":
+            pre = body.get("preapproved")
+            return hq.set_consent(
+                INSTALL_DIR, reports=body.get("reports"),
+                support_read=body.get("support_read"),
+                support_fix=body.get("support_fix"),
+                preapproved=pre if isinstance(pre, list) else None)
+        if route == "hq/sent":
+            return {"ok": True, "sent": hq.sent(INSTALL_DIR, 50)}
+        if route == "hq/leave":
+            return hq.leave(INSTALL_DIR, erase=bool(body.get("erase")),
+                            force=bool(body.get("force")))
 
         # A usage limit: whether the agent comes back to the task by itself, and the
         # continuations it has promised - each one cancellable from here, like "no

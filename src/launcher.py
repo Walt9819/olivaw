@@ -20,6 +20,7 @@ the installer writes it. See load_config() for the schema.
 import datetime
 import hashlib
 import json
+import filecmp
 import os
 import re
 import shutil
@@ -92,6 +93,10 @@ try:
     from wizard import github_backup as _gbackup
 except Exception:  # noqa: BLE001
     _gbackup = None
+try:
+    from wizard import hq as _hq
+except Exception:  # noqa: BLE001
+    _hq = None
 try:
     from wizard import session_health as _session
 except Exception:  # noqa: BLE001
@@ -705,7 +710,16 @@ def _replace_dir(new_dir, dest):
         target = dest if rel == "." else os.path.join(dest, rel)
         os.makedirs(target, exist_ok=True)
         for name in files:
-            shutil.copy2(os.path.join(root, name), os.path.join(target, name))
+            src, dst = os.path.join(root, name), os.path.join(target, name)
+            # An unchanged file is left alone: Windows refuses to overwrite one that another
+            # process has mapped (an icon the shell is showing, for one - WinError 1224), and
+            # rewriting identical bytes is never worth failing an update over.
+            try:
+                if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
+                    continue
+            except OSError:
+                pass
+            shutil.copy2(src, dst)
     shutil.rmtree(new_dir, ignore_errors=True)
 
 
@@ -1534,6 +1548,33 @@ def _ensure_olivaw_plugin():
 _backup_state = {"thread": None}
 
 
+_hq_state = {"thread": None}
+
+
+def _maybe_hq():
+    """Olivaw HQ's daily hello - only on a computer the owner enrolled with a code;
+    on every other one this is a single missing-file check."""
+    if not _hq:
+        return
+    t = _hq_state.get("thread")
+    if t is not None and t.is_alive():
+        return
+    if not os.path.isfile(os.path.join(INSTALL_DIR, _hq.CONFIG)):
+        return
+
+    def work():
+        try:
+            r = _hq.tick(INSTALL_DIR)
+            if r is not None and not r.get("ok"):
+                log(f"hq: hello failed - {r.get('detail', '')}")
+        except Exception as e:  # noqa: BLE001
+            log(f"hq: {e}")
+
+    t = threading.Thread(target=work, name="olivaw-hq", daemon=True)
+    _hq_state["thread"] = t
+    t.start()
+
+
 def _maybe_backup():
     """Each agent's nightly GitHub backup, once its hour has come. Off unless the owner
     turned it on for that agent - `due()` returns nothing otherwise.
@@ -1896,6 +1937,7 @@ def main():
                 _ensure_browser_labels(stamp=True)
             # A file read when nothing is due; see _maybe_backup.
             _maybe_backup()
+            _maybe_hq()
         except Exception as e:
             log(f"supervisor loop error: {e}")
         time.sleep(15)

@@ -411,6 +411,12 @@
       lead: "Cada noche, la carpeta de trabajo de cada agente y su diario del día se suben a " +
             "un repositorio <b>privado</b> de tu GitHub. Lo enciendes agente por agente.",
       render: secBackup, wire: eBackup },
+    { id: "hq", scope: "team", icon: "🛟", label: "Olivaw HQ",
+      title: "Olivaw HQ",
+      lead: "El equipo que te acompaña con Olivaw. Con tu permiso, recibe un informe " +
+            "semanal de cómo lo usas, para recomendarte mejoras, y su agente de soporte " +
+            "te ayuda a cualquier hora. Tú decides qué se comparte y qué puede hacer.",
+      render: secHq, wire: eHq },
     { id: "cerebro", scope: "team", icon: "⚙️", label: "El cerebro y Hermes",
       title: "El cerebro y el motor",
       lead: "Quién razona por tus agentes y qué ejecuta sus acciones. Es <b>compartido</b>: " +
@@ -5190,6 +5196,166 @@
   // code typed on github.com (with a pasted token as the fallback), and the token is kept in
   // this computer's keystore, never on this page. See wizard/github_backup.py.
   var BK = { st: null, flow: null, timer: null, watch: null };
+
+  // ── Olivaw HQ: enrolment, the three switches, what left ─────────────────
+  var HQ = { st: null };
+
+  function secHq() {
+    return '<div class="card pad" id="hqBox"><span class="muted small">Comprobando…</span></div>' +
+      '<div id="hqMore"></div>';
+  }
+
+  function eHq() { loadHq(); }
+
+  function loadHq() {
+    if (!el("hqBox")) return;
+    api("hq/status", {}).then(function (st) {
+      if (!st || !st.ok) {
+        el("hqBox").innerHTML = '<span class="muted small">No pude leer el estado de Olivaw HQ.</span>';
+        return;
+      }
+      HQ.st = st;
+      if (st.enrolled) hqPaintEnrolled(st); else hqPaintEnroll(st);
+    }).catch(function () {});
+  }
+
+  function hqWhen(t) {
+    if (!t) return "nunca";
+    try { return new Date(t * 1000).toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" }); }
+    catch (e) { return ""; }
+  }
+
+  function hqList(items) {
+    return '<ul class="small" style="margin:6px 0 0 18px;padding:0">' +
+      items.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join("") + '</ul>';
+  }
+
+  function hqPaintEnroll(st) {
+    el("hqMore").innerHTML = "";
+    el("hqBox").innerHTML =
+      '<p style="margin-top:0">Si Olivaw HQ te acompaña, te dieron un <b>código de 10 ' +
+      'letras y números</b>. Escríbelo aquí para conectar esta computadora.</p>' +
+      '<p class="small muted">Al conectar sólo se envía la versión de Olivaw y el sistema ' +
+      'operativo. Quién eres, HQ ya lo sabe por el código. Después <b>todo empieza ' +
+      'apagado</b>: tú decides qué se comparte y qué puede hacer HQ.</p>' +
+      '<label class="field"><span class="lab">Código de Olivaw HQ</span>' +
+      '<input type="text" id="hqCode" autocomplete="off" placeholder="ABCDE-23456" ' +
+      'style="text-transform:uppercase;max-width:220px"></label>' +
+      '<button class="btn btn-primary" id="hqEnroll">Conectar con Olivaw HQ</button> ' +
+      '<span class="pill" id="hqPill" style="display:none"></span>';
+    el("hqEnroll").onclick = function () {
+      var p = el("hqPill");
+      p.style.display = "inline-flex";
+      runTest(el("hqEnroll"), p, function () {
+        return api("hq/enroll", { code: el("hqCode").value });
+      }, "Conectando…").then(function (r) { if (r && r.ok) loadHq(); });
+    };
+  }
+
+  function hqSwitch(key, on, title, body) {
+    return '<li style="display:block;padding:12px 0;border-bottom:1px solid var(--line-2)">' +
+      '<label class="row" style="align-items:center;gap:10px;cursor:pointer">' +
+      '<input type="checkbox" data-hqc="' + key + '"' + (on ? " checked" : "") + '>' +
+      '<b class="grow">' + title + '</b></label>' +
+      '<div class="small muted" style="margin:4px 0 0 26px">' + body + '</div></li>';
+  }
+
+  function hqPaintEnrolled(st) {
+    var c = st.consent || {}, cat = st.catalog || {};
+    var sync = st.last_error
+      ? '<span class="small" style="color:var(--err)">' + esc(st.last_error) + '</span>'
+      : '<span class="small muted">Última conexión: ' + esc(hqWhen(st.last_hello)) + '</span>';
+    var pre = (cat.preapprovable || []).map(function (p) {
+      var on = (c.preapproved || []).indexOf(p.id) >= 0;
+      return '<label class="row" style="gap:8px;align-items:center;margin:4px 0">' +
+        '<input type="checkbox" data-hqpre="' + esc(p.id) + '"' + (on ? " checked" : "") +
+        (c.support_fix ? "" : " disabled") + '>' + esc(p.label) + '</label>';
+    }).join("");
+    el("hqBox").innerHTML =
+      '<div class="row" style="align-items:center">' + connDot(st.last_error ? "warn" : "ok") +
+      '<div class="grow">Conectado a <b>Olivaw HQ</b><div>' + sync + '</div></div></div>' +
+      '<ul style="list-style:none;margin:10px 0 0;padding:0">' +
+      hqSwitch("reports", c.reports, "Informe semanal de uso",
+        'Una vez por semana, para que HQ te recomiende cómo sacarle más provecho. Lleva:' +
+        hqList(cat.report || []) + '<div style="margin-top:6px"><b>Nunca lleva:</b> ' +
+        esc((cat.report_never || []).join(", ").toLowerCase()) + '. Antes de enviarse, cada ' +
+        'informe queda guardado aquí abajo para que lo leas.</div>') +
+      hqSwitch("support_read", c.support_read, "Soporte: puede ver",
+        'El agente de soporte de HQ puede ver el estado de tus agentes y canales, tus ajustes ' +
+        'y los registros de Olivaw, siempre <b>sin contraseñas ni tokens</b>. Así puede ' +
+        'responder tus dudas y avisarte de un problema antes de que lo notes.') +
+      hqSwitch("support_fix", c.support_fix, "Soporte: puede arreglar",
+        'Lo que marques aquí lo arregla <b>sin preguntarte</b>, y te avisa por Telegram ' +
+        'cuando lo hace:<div style="margin:6px 0">' + pre + '</div>' +
+        '<b>Siempre te pide permiso antes de:</b>' + hqList(cat.always_asks || []) +
+        '<div style="margin-top:6px"><b>Nunca puede:</b></div>' + hqList(cat.never || [])) +
+      '</ul><span class="pill" id="hqPill" style="display:none;margin-top:10px"></span>' +
+      '<p class="small muted" style="margin-top:12px">El informe semanal y el soporte se ' +
+      'activan en las próximas versiones de Olivaw. Lo que decidas aquí queda guardado, y ' +
+      'Olivaw HQ ya lo conoce.</p>';
+    var save = function (body) {
+      var p = el("hqPill");
+      p.style.display = "inline-flex";
+      runTest(null, p, function () { return api("hq/consent", body); }, "Guardando…")
+        .then(function (r) { if (r && r.ok) setTimeout(loadHq, 600); });
+    };
+    Array.prototype.forEach.call(document.querySelectorAll("[data-hqc]"), function (cb) {
+      cb.onchange = function () {
+        var b = {};
+        b[cb.getAttribute("data-hqc")] = cb.checked;
+        save(b);
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-hqpre]"), function (cb) {
+      cb.onchange = function () {
+        var ids = [];
+        Array.prototype.forEach.call(document.querySelectorAll("[data-hqpre]"), function (x) {
+          if (x.checked) ids.push(x.getAttribute("data-hqpre"));
+        });
+        save({ preapproved: ids });
+      };
+    });
+    hqPaintMore();
+  }
+
+  function hqPaintMore() {
+    var box = el("hqMore");
+    if (!box) return;
+    box.innerHTML =
+      '<h2>Lo que ha salido hacia Olivaw HQ</h2>' +
+      '<div class="card pad" id="hqSent"><span class="muted small">Leyendo…</span></div>' +
+      '<h2>Desconectar</h2><div class="card pad">' +
+      '<label class="row" style="gap:8px;align-items:center"><input type="checkbox" id="hqErase">' +
+      'Pedir a Olivaw HQ que borre también todo lo que esta computadora le envió</label>' +
+      '<button class="btn btn-soft btn-sm" id="hqLeave" style="margin-top:10px">' +
+      'Desconectar de Olivaw HQ</button> <span class="pill" id="hqLeavePill" ' +
+      'style="display:none"></span></div>';
+    api("hq/sent", {}).then(function (r) {
+      var rows = (r && r.sent) || [];
+      el("hqSent").innerHTML = rows.length ? rows.map(function (x) {
+        return '<details style="margin:4px 0"><summary class="small">' + esc(hqWhen(x.t)) +
+          ' · <span class="mono">' + esc(x.to) + '</span></summary><pre class="small mono" ' +
+          'style="white-space:pre-wrap;margin:6px 0">' + esc(JSON.stringify(x.body, null, 2)) +
+          '</pre></details>';
+      }).join("") : '<span class="muted small">Nada todavía.</span>';
+    }).catch(function () {});
+    el("hqLeave").onclick = function () {
+      var force = el("hqLeave").getAttribute("data-force") === "1";
+      if (!force && !confirm("¿Desconectar esta computadora de Olivaw HQ?")) return;
+      var p = el("hqLeavePill");
+      p.style.display = "inline-flex";
+      runTest(el("hqLeave"), p, function () {
+        return api("hq/leave", { erase: el("hqErase").checked, force: force });
+      }, "Desconectando…").then(function (r) {
+        if (r && r.needs_force) {
+          el("hqLeave").setAttribute("data-force", "1");
+          el("hqLeave").textContent = "Desconectar sólo esta computadora";
+        } else if (r && r.ok) {
+          setTimeout(loadHq, 900);
+        }
+      });
+    };
+  }
 
   function secBackup() {
     return '<div class="callout small" style="margin-bottom:14px"><b>Qué nunca sale de este ' +

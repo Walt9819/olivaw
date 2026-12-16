@@ -1,0 +1,20 @@
+name = "olivaw-hq"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# The installs, their consent and their weekly reports. Create it once with
+#   npx wrangler d1 create olivaw-hq
+# and paste the id it prints here.
+[[d1_databases]]
+binding = "DB"
+database_name = "olivaw-hq"
+database_id = "REPLACE_WITH_D1_ID"
+migrations_dir = "migrations"
+
+# ADMIN_TOKEN is a secret (npx wrangler secret put ADMIN_TOKEN), never a var here.
+
+[observability]
+enabled = true
+[observability.traces]
+enabled = true

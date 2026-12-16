@@ -178,7 +178,9 @@ NEVER = ("phone/", "provider/", "telegram/", "obsidian/", "rescue/", "workspace/
          "numbers/main", "check", "teams/apply", "agent/delete",
          # The GitHub link holds a token and decides what leaves this machine; it is set
          # up at the computer, like the key vault, never from a contact point.
-         "backup/")
+         "backup/",
+         # What leaves for Olivaw HQ, and what HQ may do here: decided at the computer.
+         "hq/")
 
 _NAME_RE = re.compile(r"^[\w .\-()À-ɏ]{1,%d}$" % NAME_MAX, re.UNICODE)
 
