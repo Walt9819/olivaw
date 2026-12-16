@@ -356,17 +356,79 @@ def status(install_dir):
             "url": d.get("url") or url(install_dir), "enrolled_at": d.get("enrolled_at"),
             "consent": consent(install_dir), "last_hello": d.get("last_hello"),
             "last_error": d.get("last_error") or "",
+            "last_report_period": d.get("last_report_period") or "",
+            "last_report_at": d.get("last_report_at"),
             "catalog": {"preapprovable": [{"id": k, "label": l} for k, l, _d in PREAPPROVABLE],
                         "always_asks": list(ALWAYS_ASKS), "never": list(NEVER),
                         "report": list(REPORT_CONTENTS), "report_never": list(REPORT_NEVER)}}
 
 
+REPORT_HOUR = 9          # Monday, local time: last week's report goes after this hour
+
+
+def preview(install_dir, period=None, now=None):
+    """What the report for `period` (default: this week so far) says - computed, not sent."""
+    from . import hq_report  # noqa: PLC0415
+    now = now or time.time()
+    period = period or hq_report.this_week(now)
+    return hq_report.build(install_dir, period, load(install_dir).get("install_id") or "")
+
+
+def report_due(install_dir, now=None):
+    """The ISO week whose report should go now, or None."""
+    from . import hq_report  # noqa: PLC0415
+    d = load(install_dir)
+    if not d.get("install_id") or not consent(install_dir).get("reports"):
+        return None
+    now = now or time.time()
+    period = hq_report.last_full_week(now)
+    start, end, _monday = hq_report.week_bounds(period)
+    if d.get("last_report_period") == period:
+        return None
+    if float(d.get("enrolled_at") or 0) >= end:
+        return None                       # that week was over before this computer enrolled
+    if now < end + REPORT_HOUR * 3600:
+        return None
+    if now - float(d.get("last_report_try") or 0) < 3600:
+        return None
+    return period
+
+
+def send_report(install_dir, period, now=None):
+    from . import hq_report  # noqa: PLC0415
+    now = now or time.time()
+    d = load(install_dir)
+    rep = hq_report.build(install_dir, period, d.get("install_id") or "")
+    st, data = _signed(install_dir, "/v1/reports", {"period": period, "report": rep})
+    ok = st == 200 and bool(data.get("ok"))
+    with _lock:
+        d = load(install_dir)
+        if not d.get("install_id"):
+            return {"ok": False}
+        if ok:
+            d["last_report_period"] = period
+            d["last_report_at"] = now
+            d["last_error"] = ""
+        else:
+            d["last_report_try"] = now
+            d["last_error"] = _say(data, st)
+        save(install_dir, d)
+    return {"ok": ok, "period": period, "detail": "" if ok else d["last_error"]}
+
+
 def tick(install_dir, now=None):
-    """The supervisor's loop: once a day, say hello. Nothing at all when not enrolled."""
+    """The supervisor's loop: the weekly report when it is due, and once a day a hello.
+    Nothing at all when not enrolled."""
     d = load(install_dir)
     if not d.get("install_id"):
         return None
     now = now or time.time()
+    period = report_due(install_dir, now)
+    if period:
+        r = send_report(install_dir, period, now)
+        if not r["ok"]:
+            return r
+    d = load(install_dir)
     ok_at = float(d.get("last_hello") or 0)
     try_at = float(d.get("last_try") or 0)
     # HQ must learn a changed switch even if the change was made offline.

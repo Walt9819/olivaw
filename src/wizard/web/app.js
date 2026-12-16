@@ -5279,7 +5279,13 @@
         'Una vez por semana, para que HQ te recomiende cómo sacarle más provecho. Lleva:' +
         hqList(cat.report || []) + '<div style="margin-top:6px"><b>Nunca lleva:</b> ' +
         esc((cat.report_never || []).join(", ").toLowerCase()) + '. Antes de enviarse, cada ' +
-        'informe queda guardado aquí abajo para que lo leas.</div>') +
+        'informe queda guardado aquí abajo para que lo leas.</div>' +
+        (st.last_report_period ? '<div style="margin-top:6px">Último informe enviado: <b>' +
+          esc(st.last_report_period) + '</b> (' + esc(hqWhen(st.last_report_at)) + ').</div>' :
+          '<div style="margin-top:6px">Se envía los lunes por la mañana, con la semana anterior.</div>') +
+        '<button class="btn btn-soft btn-xs" id="hqPreview" style="margin-top:8px">Ver el informe ' +
+        'de esta semana</button><pre class="small mono" id="hqPreviewOut" style="display:none;' +
+        'white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:8px"></pre>') +
       hqSwitch("support_read", c.support_read, "Soporte: puede ver",
         'El agente de soporte de HQ puede ver el estado de tus agentes y canales, tus ajustes ' +
         'y los registros de Olivaw, siempre <b>sin contraseñas ni tokens</b>. Así puede ' +
@@ -5290,9 +5296,16 @@
         '<b>Siempre te pide permiso antes de:</b>' + hqList(cat.always_asks || []) +
         '<div style="margin-top:6px"><b>Nunca puede:</b></div>' + hqList(cat.never || [])) +
       '</ul><span class="pill" id="hqPill" style="display:none;margin-top:10px"></span>' +
-      '<p class="small muted" style="margin-top:12px">El informe semanal y el soporte se ' +
-      'activan en las próximas versiones de Olivaw. Lo que decidas aquí queda guardado, y ' +
-      'Olivaw HQ ya lo conoce.</p>';
+      '<p class="small muted" style="margin-top:12px">El soporte se activa en las próximas ' +
+      'versiones de Olivaw. Lo que decidas aquí queda guardado, y Olivaw HQ ya lo conoce.</p>';
+    el("hqPreview").onclick = function () {
+      var out = el("hqPreviewOut");
+      out.style.display = "block";
+      out.textContent = "Contando…";
+      api("hq/report/preview", {}).then(function (r) {
+        out.textContent = r && r.ok ? JSON.stringify(r.report, null, 2) : "No pude contarlo.";
+      }).catch(function () { out.textContent = "No pude contarlo."; });
+    };
     var save = function (body) {
       var p = el("hqPill");
       p.style.display = "inline-flex";

@@ -1246,6 +1246,8 @@ class Handler(BaseHTTPRequestHandler):
                 support_read=body.get("support_read"),
                 support_fix=body.get("support_fix"),
                 preapproved=pre if isinstance(pre, list) else None)
+        if route == "hq/report/preview":
+            return {"ok": True, "report": hq.preview(INSTALL_DIR)}
         if route == "hq/sent":
             return {"ok": True, "sent": hq.sent(INSTALL_DIR, 50)}
         if route == "hq/leave":

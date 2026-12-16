@@ -15,6 +15,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.stdout.reconfigure(encoding="utf-8")
+os.environ["HERMES_HOME"] = tempfile.mkdtemp(prefix="olivaw-hq-hermes-")
 from wizard import hq as H  # noqa: E402
 
 PASSED = FAILED = 0
@@ -135,6 +136,27 @@ def run(inst):
     H.set_consent(inst, reports=False)
     st, resp = H._signed(inst, "/v1/reports", {"period": "2026-W52", "report": {"mensajes": 3}})
     check("and refused by HQ once it is off", st == 403, (st, resp))
+
+    section("the weekly report, end to end")
+    H.set_consent(inst, reports=True)
+    monday = time.time()
+    import datetime as _dt
+    from wizard import hq_report as _R
+    period = _R.last_full_week(monday)
+    d = H.load(inst)
+    d["enrolled_at"] = monday - 30 * 86400
+    H.save(inst, d)
+    r = H.send_report(inst, period)
+    check("the report is sent and accepted", r["ok"], r)
+    got = admin("GET", "/admin/reports?install=" + H.load(inst)["install_id"])["reports"]
+    mine = [x for x in got if x["period"] == period]
+    check("HQ holds it, with the numbers", mine and mine[0]["body"]["schema"] == 1 and
+          "totals" in mine[0]["body"], got)
+    check("the ledger shows exactly what went", "/v1/reports" in ledger_text(inst))
+    check("and the console can say when", H.status(inst)["last_report_period"] == period)
+    check("a preview is computed without sending", "totals" in H.preview(inst) and
+          ledger_text(inst).count("/v1/reports") == 3)
+    H.set_consent(inst, reports=False)
 
     section("the daily hello")
     now = time.time()
