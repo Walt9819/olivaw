@@ -56,6 +56,8 @@ export default {
           return await signed(request, env, url, newTicket);
         case "POST /v1/support/tickets/reply":
           return await signed(request, env, url, customerReply);
+        case "POST /v1/support/approvals":
+          return await signed(request, env, url, fixEvent);
         case "POST /admin/codes":
           return await admin(request, env, makeCode);
         case "GET /admin/installs":
@@ -74,6 +76,8 @@ export default {
           return await admin(request, env, (r, e) => listTickets(r, e, url));
         case "POST /admin/tickets/reply":
           return await admin(request, env, hqReply);
+        case "GET /admin/support/approvals":
+          return await admin(request, env, (r, e) => listFixEvents(r, e, url));
         default:
           return json({ ok: false, error: "not_found" }, 404);
       }
@@ -233,6 +237,7 @@ async function leave(env, id, body) {
       .bind(id).run();
     await env.DB.prepare("DELETE FROM tickets WHERE install_id = ?").bind(id).run();
     await env.DB.prepare("DELETE FROM support_calls WHERE install_id = ?").bind(id).run();
+    await env.DB.prepare("DELETE FROM fix_events WHERE install_id = ?").bind(id).run();
     erased = true;
   }
   log("left", { install: id, erased });
@@ -392,6 +397,29 @@ async function hqReply(request, env) {
   await env.DB.prepare("UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?")
     .bind(status, now(), tid).run();
   return json({ ok: true, message: mid, pushed, status });
+}
+
+const DECISIONS = ["aprobada", "rechazada", "deshecha"];
+
+async function fixEvent(env, id, body) {
+  const ref = String(body.id || "");
+  const route = String(body.route || "");
+  const decision = String(body.decision || "");
+  if (!/^(ap|ch)_\d{10,16}$/.test(ref) || !ROUTE_RE.test(route) || !DECISIONS.includes(decision)) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  await env.DB.prepare(
+    "INSERT INTO fix_events (install_id, at, ref, route, decision, ok, detail) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, now(), ref, route, decision, body.ok === true ? 1 : 0, short(body.detail, 300)).run();
+  return json({ ok: true });
+}
+
+async function listFixEvents(request, env, url) {
+  const install = url.searchParams.get("install") || "";
+  const r = await env.DB.prepare(
+    "SELECT at, ref, route, decision, ok, detail FROM fix_events WHERE install_id = ? " +
+    "ORDER BY at DESC LIMIT 50").bind(install).all();
+  return json({ ok: true, events: r.results || [] });
 }
 
 // One per install. Holds the socket the customer's Olivaw dialled out to - hibernating

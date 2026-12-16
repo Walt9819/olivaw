@@ -179,6 +179,14 @@ check("the thread is whole", r.tickets[0].status === "abierto" && r.tickets[0].m
 r = await signedCall(id, secret, "/v1/support/tickets/reply", { ticket: "tk_000000000000", text: "x" });
 check("not someone else's ticket", r.status === 404);
 
+// repairs that needed the owner's word (phase 4)
+r = await signedCall(id, secret, "/v1/support/approvals", { id: "ap_1797450000000", route: "set_setting", decision: "aprobada", ok: true, detail: "agrupar 12 -> 20" });
+check("the owner's decision on a repair is recorded", r.ok, r);
+r = await signedCall(id, secret, "/v1/support/approvals", { id: "ap_1", route: "set_setting", decision: "quizas", ok: true });
+check("only known decisions", r.status === 400);
+r = await j(await call(env, "GET", B + "/admin/support/approvals?install=" + id, { headers: ADM }));
+check("HQ sees it", r.events.length === 1 && r.events[0].decision === "aprobada" && r.events[0].ok === 1, r);
+
 // leaving
 r = await signedCall(id, secret, "/v1/leave", { erase: true });
 check("leaving with erase deletes everything sent", r.ok && r.erased);
@@ -188,6 +196,7 @@ r = await j(await call(env, "GET", B + "/admin/recommendations?install=" + id, {
 check("nor recommendations", r.recommendations.length === 0);
 r = await j(await call(env, "GET", B + "/admin/tickets?ticket=" + tk, { headers: ADM }));
 check("nor tickets", r.tickets.length === 0);
+check("nor the repairs", env.DB._db.prepare("SELECT count(*) n FROM fix_events").get().n === 0);
 check("nor the audit of support calls", env.DB._db.prepare("SELECT count(*) n FROM support_calls").get().n === 0);
 r = await signedCall(id, secret, "/v1/hello", {});
 check("a revoked install is refused", r.status === 403 && r.error === "revoked");

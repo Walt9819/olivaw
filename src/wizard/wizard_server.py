@@ -1253,7 +1253,13 @@ class Handler(BaseHTTPRequestHandler):
         if route == "hq/support/state":
             return {"ok": True, "line": hq_support.line_state(INSTALL_DIR),
                     "tickets": hq_support.tickets(INSTALL_DIR),
-                    "history": hq_support.history(INSTALL_DIR, 50)}
+                    "history": hq_support.history(INSTALL_DIR, 50),
+                    "approvals": hq_support.approvals(INSTALL_DIR)[:20],
+                    "changes": hq_support.changes(INSTALL_DIR)}
+        if route == "hq/support/decide":
+            return hq_support.decide(INSTALL_DIR, body.get("id") or "", bool(body.get("yes")))
+        if route == "hq/support/undo":
+            return hq_support.undo(INSTALL_DIR, body.get("id") or "")
         if route == "hq/support/ask":
             return hq_support.ask(INSTALL_DIR, body.get("text") or "")
         if route == "hq/support/reply":

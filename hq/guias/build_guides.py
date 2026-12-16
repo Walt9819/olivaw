@@ -223,10 +223,10 @@ def welcome():
                   "Arregla sin preguntarte lo que tú marques: reconectar Telegram o WhatsApp, "
                   "reiniciar un agente, instalar una actualización. Te avisa por Telegram cada "
                   "vez. Lo demás siempre te pide permiso."]], [45, 125]),
-          P("Hoy el soporte ya puede <b>ver</b> (con tu permiso) y guiarte; arreglar sin "
-            "preguntar llega en una próxima versión. Lo que marques ya queda guardado. Todo lo "
-            "que el soporte mire queda anotado en <b>Lo que hizo soporte en esta "
-            "computadora</b>.", "small"),
+          P("Si el soporte necesita algo que no pre-aprobaste, te avisa por Telegram y lo "
+            "apruebas o lo rechazas en <b>Olivaw → Olivaw HQ</b>. Todo lo que mire o arregle "
+            "queda anotado en <b>Lo que hizo soporte en esta computadora</b>, y cualquier "
+            "ajuste que cambie se puede <b>deshacer</b> con un botón.", "small"),
           box([P("<b>Lo que nunca sale de tu computadora:</b> tus conversaciones, tus "
                  "archivos, tus contraseñas y los datos de tus clientes o contactos."),
                P("En la misma sección puedes ver <b>todo lo que se ha enviado</b>, apagar "
@@ -394,7 +394,15 @@ def manual():
             "--arg agente=nombre), <b>ajustes</b>, <b>canal</b>, <b>limites</b>. Cada consulta "
             "queda anotada en su consola y en HQ."),
           code("python tools/hq_admin.py support ins_xxxxxxxxxxxxxxxxxxxx estado\n"
-               "python tools/hq_admin.py support-status ins_xxxxxxxxxxxxxxxxxxxx")]
+               "python tools/hq_admin.py support-status ins_xxxxxxxxxxxxxxxxxxxx"),
+          P("<b>Reparar</b> (si encendió <b>Soporte: puede arreglar</b>): reconnect_channel, "
+            "restart_agent, restart_brain, repair_plugin (con --arg agente=nombre), "
+            "apply_update, y set_setting (--arg clave=agrupar_mensajes_s o retomar_tras_limite "
+            "--arg valor=...). Lo que pre-aprobó se hace al instante y le avisa por Telegram; lo "
+            "demás responde <b>needs_approval</b> y él lo aprueba en su consola. Los ajustes "
+            "siempre se le preguntan y él puede deshacerlos."),
+          code('python tools/hq_admin.py support ins_xxxxxxxxxxxxxxxxxxxx reconnect_channel --arg agente=default\n'
+               'python tools/hq_admin.py repairs ins_xxxxxxxxxxxxxxxxxxxx')]
 
     s += [P("7. Problemas comunes", "h1"),
           table([["Lo que pasa", "Qué hacer"],

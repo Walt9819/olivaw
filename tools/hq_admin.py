@@ -9,6 +9,7 @@
   python tools/hq_admin.py support ins_... estado|diagnostico|registros|ajustes|canal|limites
                                     [--arg agente=heraldo] [--arg lineas=200]
   python tools/hq_admin.py support-status ins_...
+  python tools/hq_admin.py repairs ins_...          (lo que el cliente aprobó, rechazó o deshizo)
   python tools/hq_admin.py tickets [--status abierto|respondido|necesita_persona|cerrado]
   python tools/hq_admin.py ticket tk_...
   python tools/hq_admin.py reply tk_... "Texto" [--status respondido|necesita_persona|cerrado]
@@ -141,6 +142,8 @@ def main():
     sp.add_argument("install")
     sp.add_argument("route")
     sp.add_argument("--arg", action="append", default=[])
+    rr = sub.add_parser("repairs")
+    rr.add_argument("install")
     ss = sub.add_parser("support-status")
     ss.add_argument("install")
     tl = sub.add_parser("tickets")
@@ -176,6 +179,11 @@ def main():
             print("No se pudo: %s" % (SUPPORT_ERRORS.get(out.get("error"), out.get("error"))))
             sys.exit(1)
         print(json.dumps(out.get("data"), ensure_ascii=False, indent=1))
+    elif a.cmd == "repairs":
+        out = call("GET", "/admin/support/approvals?install=" + urllib.parse.quote(a.install))
+        for e in out.get("events") or []:
+            print("%s  %-18s %-10s %s  %s" % (when(e["at"]), e["route"], e["decision"],
+                                             "ok" if e["ok"] else "falló", e.get("detail") or ""))
     elif a.cmd == "support-status":
         out = call("GET", "/admin/support/status?install=" + urllib.parse.quote(a.install))
         print("Línea: %s" % ("conectada desde %s" % when(out.get("since")) if out.get("connected")

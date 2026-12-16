@@ -165,6 +165,252 @@ LABELS = {"estado": "Ver el estado de Olivaw y tus agentes",
           "limites": "Ver los límites de uso recientes"}
 
 
+# ── what support may fix (phase 4) ────────────────────────────────────────────
+#
+# Only with "Soporte: puede arreglar" on. A repair the owner ticked in her pre-approved list
+# runs at once and she is told on Telegram; anything else becomes a REQUEST she approves or
+# refuses in the console, and HQ hears the outcome. Every change is written down; a change
+# of a setting keeps the old value, so it can be undone from the console.
+
+def _profile(install_dir, args):
+    from . import agents_registry  # noqa: PLC0415
+    return agents_registry.resolve_profile(args.get("agente") or "default", install_dir)
+
+
+def _paused(install_dir, profile):
+    from . import agents_registry  # noqa: PLC0415
+    if profile in (None, "", "default"):
+        return False
+    rec = agents_registry.get(profile, install_dir) or {}
+    return rec.get("enabled") is False
+
+
+def _port(install_dir, profile):
+    from . import agents_registry  # noqa: PLC0415
+    if profile in (None, "", "default"):
+        return agents_registry.BASE_PORT
+    return (agents_registry.get(profile, install_dir) or {}).get("port")
+
+
+def _bridge_busy(port):
+    from .procutil import http_json  # noqa: PLC0415
+    ok, data, _ = http_json("http://127.0.0.1:%s/status" % port, timeout=4)
+    return bool(ok and isinstance(data, dict) and (data.get("inflight") or 0) > 0)
+
+
+def _kill_port(port):
+    """End whatever listens on this bridge port; the supervisor starts a fresh bridge on its
+    next pass. The same thing an update does to a bridge, for one agent."""
+    import subprocess  # noqa: PLC0415
+    from winspawn import quiet  # noqa: PLC0415
+    out = subprocess.run(["netstat", "-ano"], **quiet(capture_output=True, text=True,
+                                                      timeout=30)).stdout
+    pids = {p[4] for p in (l.split() for l in out.splitlines())
+            if len(p) >= 5 and p[0].upper() == "TCP" and p[1].endswith(":%s" % port)
+            and p[3].upper() == "LISTENING" and p[4].isdigit()}
+    for pid in pids:
+        subprocess.run(["taskkill", "/F", "/PID", pid], **quiet(capture_output=True, timeout=30))
+    return len(pids)
+
+
+def fix_reconnect_channel(install_dir, args):
+    from . import hermes_ctl, telegram_health  # noqa: PLC0415
+    from .procutil import which  # noqa: PLC0415
+    prof = _profile(install_dir, args)
+    if _paused(install_dir, prof):
+        return {"done": False, "detail": "Ese agente está pausado; no lo reinicio."}
+    hp = which("hermes")
+    if not hp:
+        return {"done": False, "detail": "No encuentro Hermes en esta computadora."}
+    r = hermes_ctl.gateway_restart_safe(hp, None if prof == "default" else prof)
+    tg = telegram_health.wait_for_connection(prof, hp, seconds=25)
+    return {"done": bool(r.get("running")), "telegram": tg,
+            "detail": "Motor reiniciado" if r.get("running") else "El motor no volvió a arrancar"}
+
+
+def fix_restart_brain(install_dir, args):
+    prof = _profile(install_dir, args)
+    port = _port(install_dir, prof)
+    if not port:
+        return {"done": False, "detail": "No sé en qué puerto escucha ese agente."}
+    if _bridge_busy(port):
+        return {"done": False, "detail": "Está contestando ahora mismo; no lo corto. Inténtalo "
+                                         "en un minuto."}
+    n = _kill_port(port)
+    return {"done": True, "detail": "Conexión con el cerebro reiniciada (%d proceso%s); el "
+                                    "supervisor la levanta en segundos." % (n, "" if n == 1 else "s")}
+
+
+def fix_restart_agent(install_dir, args):
+    a = fix_restart_brain(install_dir, args)
+    b = fix_reconnect_channel(install_dir, args)
+    return {"done": bool(a.get("done") and b.get("done")), "cerebro": a, "canales": b,
+            "detail": "%s; %s" % (a.get("detail"), b.get("detail"))}
+
+
+def fix_apply_update(install_dir, args):
+    from . import updates  # noqa: PLC0415
+    r = updates.request(install_dir)
+    return {"done": bool(r.get("ok")), "detail": "Actualización pedida: se instala en cuanto "
+                                                 "ningún agente esté contestando."}
+
+
+def fix_repair_plugin(install_dir, args):
+    from . import olivaw_plugin  # noqa: PLC0415
+    from .procutil import which  # noqa: PLC0415
+    prof = _profile(install_dir, args)
+    r = olivaw_plugin.ensure(None if prof == "default" else prof, hermes=which("hermes"))
+    return {"done": bool(r.get("ok")), "detail": r.get("detail") or "Piezas de Olivaw revisadas."}
+
+
+def _plugin():
+    from . import olivaw_plugin  # noqa: PLC0415
+    return olivaw_plugin
+
+
+SETTINGS = {
+    # clave: (read(profile), write(profile, value), parse(raw))
+    "agrupar_mensajes_s": (
+        lambda p: _plugin().group_seconds(p),
+        lambda p, v: _plugin().set_group_seconds(v, p),
+        lambda raw: max(3, min(60, int(raw)))),
+    "retomar_tras_limite": (
+        lambda p: _plugin().auto_continue(p),
+        lambda p, v: _plugin().set_auto_continue(v, p),
+        lambda raw: str(raw).strip().lower() in ("1", "true", "si", "sí", "on")),
+}
+
+
+def fix_set_setting(install_dir, args):
+    clave = str(args.get("clave") or "")
+    if clave not in SETTINGS:
+        return {"done": False, "detail": "Ese ajuste no se puede cambiar desde soporte."}
+    prof = _profile(install_dir, args)
+    read, write, parse = SETTINGS[clave]
+    p = None if prof == "default" else prof
+    old = read(p)
+    new = parse(args.get("valor"))
+    write(p, new)
+    _change(install_dir, "set_setting", {"agente": prof, "clave": clave}, old, new)
+    return {"done": True, "antes": old, "ahora": new,
+            "detail": "%s: %s → %s" % (clave, old, new)}
+
+
+FIX = {"reconnect_channel": fix_reconnect_channel, "restart_agent": fix_restart_agent,
+       "restart_brain": fix_restart_brain, "apply_update": fix_apply_update,
+       "repair_plugin": fix_repair_plugin, "set_setting": fix_set_setting}
+FIX_LABELS = {"reconnect_channel": "Reconectar Telegram o WhatsApp",
+              "restart_agent": "Reiniciar un agente",
+              "restart_brain": "Reiniciar la conexión con el cerebro",
+              "apply_update": "Instalar una actualización de Olivaw",
+              "repair_plugin": "Reparar las piezas de Olivaw de un agente",
+              "set_setting": "Cambiar un ajuste"}
+LABELS.update(FIX_LABELS)
+APPROVAL_TTL_S = 24 * 3600
+
+
+def _describe(route, args):
+    label = FIX_LABELS.get(route, route)
+    bits = []
+    if args.get("agente"):
+        bits.append("agente %s" % args["agente"])
+    if route == "set_setting":
+        bits.append("%s = %s" % (args.get("clave"), args.get("valor")))
+    return label + (" (%s)" % ", ".join(bits) if bits else "")
+
+
+def _change(install_dir, route, args, old, new):
+    with hq._lock:
+        d = hq.load(install_dir)
+        d.setdefault("changes", []).append({
+            "id": "ch_%d" % int(time.time() * 1000), "at": time.time(), "route": route,
+            "args": args, "old": old, "new": new, "undone": False})
+        d["changes"] = d["changes"][-200:]
+        hq.save(install_dir, d)
+
+
+def run_fix(install_dir, route, args):
+    try:
+        out = FIX[route](install_dir, args)
+    except ValueError as e:
+        out = {"done": False, "detail": str(e)[:200]}
+    out = _redact(out)
+    return out
+
+
+def _report(install_dir, body):
+    hq._signed(install_dir, "/v1/support/approvals", body)
+
+
+def approvals(install_dir, pending_only=False):
+    now = time.time()
+    rows = list(reversed(hq.load(install_dir).get("approvals") or []))
+    for r in rows:
+        if r.get("status") == "pendiente" and now - float(r.get("at") or 0) > APPROVAL_TTL_S:
+            r["status"] = "vencida"
+    return [r for r in rows if r.get("status") == "pendiente"] if pending_only else rows
+
+
+def decide(install_dir, approval_id, yes):
+    """The owner's answer, from the console. A yes runs the fix now."""
+    with hq._lock:
+        d = hq.load(install_dir)
+        hit = [a for a in d.get("approvals") or [] if a.get("id") == approval_id]
+        if not hit or hit[0].get("status") != "pendiente":
+            return {"ok": False, "detail": "Esa solicitud ya no está pendiente."}
+        a = hit[0]
+        if time.time() - float(a.get("at") or 0) > APPROVAL_TTL_S:
+            a["status"] = "vencida"
+            hq.save(install_dir, d)
+            return {"ok": False, "detail": "Esa solicitud venció; HQ tendrá que pedirla de nuevo."}
+        a["status"] = "aprobada" if yes else "rechazada"
+        a["decided_at"] = time.time()
+        hq.save(install_dir, d)
+    result = run_fix(install_dir, a["route"], a.get("args") or {}) if yes else None
+    _log(install_dir, a["route"], bool(result and result.get("done")),
+         "" if yes else "rechazada por ti")
+    with hq._lock:
+        d = hq.load(install_dir)
+        for x in d.get("approvals") or []:
+            if x.get("id") == approval_id:
+                x["result"] = result
+        hq.save(install_dir, d)
+    _report(install_dir, {"id": approval_id, "route": a["route"],
+                          "decision": "aprobada" if yes else "rechazada",
+                          "ok": bool(result and result.get("done")),
+                          "detail": (result or {}).get("detail", "")[:300]})
+    if not yes:
+        return {"ok": True, "detail": "Rechazada. Olivaw HQ ya lo sabe."}
+    return {"ok": bool(result.get("done")), "detail": result.get("detail") or "Hecho."}
+
+
+def undo(install_dir, change_id):
+    with hq._lock:
+        d = hq.load(install_dir)
+        hit = [c for c in d.get("changes") or [] if c.get("id") == change_id]
+        if not hit or hit[0].get("undone"):
+            return {"ok": False, "detail": "No hay nada que deshacer ahí."}
+        c = hit[0]
+    if c["route"] != "set_setting" or c["args"].get("clave") not in SETTINGS:
+        return {"ok": False, "detail": "Ese cambio no se puede deshacer."}
+    prof = c["args"].get("agente") or "default"
+    SETTINGS[c["args"]["clave"]][1](None if prof == "default" else prof, c["old"])
+    with hq._lock:
+        d = hq.load(install_dir)
+        for x in d.get("changes") or []:
+            if x.get("id") == change_id:
+                x["undone"] = True
+                x["undone_at"] = time.time()
+        hq.save(install_dir, d)
+    _report(install_dir, {"id": change_id, "route": "set_setting", "decision": "deshecha",
+                          "ok": True, "detail": "%s vuelve a %s" % (c["args"]["clave"], c["old"])})
+    return {"ok": True, "detail": "Deshecho: %s vuelve a %s." % (c["args"]["clave"], c["old"])}
+
+
+def changes(install_dir):
+    return list(reversed(hq.load(install_dir).get("changes") or []))[:50]
+
+
 # ── one request ───────────────────────────────────────────────────────────────
 
 def verify(install_dir, frame, now=None):
@@ -189,14 +435,45 @@ def verify(install_dir, frame, now=None):
             return "replayed"
         _seen.append(rid)
         del _seen[:-1000]
-    if not hq.consent(install_dir).get("support_read"):
+    c = hq.consent(install_dir)
+    if not c.get("support_read"):
         return "no_consent"
+    if route in FIX:
+        return None if c.get("support_fix") else "no_consent_fix"
     if route not in READ:
         return "not_allowed"
     return None
 
 
-def handle_call(install_dir, frame, now=None):
+def _handle_fix(install_dir, rid, route, args, notify=None):
+    pre = route in (hq.consent(install_dir).get("preapproved") or []) and route != "set_setting"
+    what = _describe(route, args)
+    if pre:
+        out = run_fix(install_dir, route, args)
+        _log(install_dir, route, bool(out.get("done")), "" if out.get("done") else
+             str(out.get("detail") or "")[:200])
+        if notify:
+            notify("🛟 Olivaw HQ: %s (lo tenías pre-aprobado). %s" % (what, out.get("detail") or ""))
+        return {"type": "reply", "id": rid, "ok": bool(out.get("done")), "data": out,
+                "error": None if out.get("done") else "fix_failed"}
+    aid = "ap_%d" % int(time.time() * 1000)
+    with hq._lock:
+        d = hq.load(install_dir)
+        d.setdefault("approvals", []).append({"id": aid, "route": route, "args": args,
+                                              "label": what, "at": time.time(),
+                                              "status": "pendiente"})
+        d["approvals"] = d["approvals"][-100:]
+        hq.save(install_dir, d)
+    _log(install_dir, route, False, "esperando tu permiso")
+    if notify:
+        notify("🛟 Olivaw HQ pide tu permiso para: %s.\nApruébalo o recházalo en Olivaw → "
+               "Olivaw HQ." % what)
+    return {"type": "reply", "id": rid, "ok": False, "error": "needs_approval",
+            "data": {"approval": aid, "detail": "Le pedí permiso al dueño; respuesta en su "
+                                                "consola (vence en 24 h)."}}
+
+
+def handle_call(install_dir, frame, now=None, notify=None):
     """Verify, run, log. Returns the reply frame (a dict)."""
     rid = str(frame.get("id") or "")
     route = str(frame.get("route") or "")
@@ -207,6 +484,11 @@ def handle_call(install_dir, frame, now=None):
     try:
         args = json.loads(frame.get("args_json") or "{}")
         args = args if isinstance(args, dict) else {}
+    except ValueError:
+        args = {}
+    if route in FIX:
+        return _handle_fix(install_dir, rid, route, args, notify)
+    try:
         box = {}
 
         def run():
@@ -393,7 +675,7 @@ def serve(install_dir, log=None, notify=None):
                 except ValueError:
                     continue
                 if frame.get("type") == "call":
-                    ws.send(json.dumps(handle_call(install_dir, frame),
+                    ws.send(json.dumps(handle_call(install_dir, frame, notify=notify),
                                        ensure_ascii=False).encode("utf-8"), op=0x1)
                 elif frame.get("type") == "ticket_message":
                     if take_messages(install_dir, [frame.get("message")]) and notify:

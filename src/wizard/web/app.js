@@ -5298,8 +5298,9 @@
         '<div style="margin-top:6px"><b>Nunca puede:</b></div>' + hqList(cat.never || [])) +
       '</ul><span class="pill" id="hqPill" style="display:none;margin-top:10px"></span>' +
       '<p class="small muted" style="margin-top:12px">Con <b>Soporte: puede ver</b>, Olivaw ' +
-      'mantiene una línea con HQ (sale de tu computadora; nada entra sin ella). Arreglar sin ' +
-      'preguntar llega en la próxima versión; lo que marques ya queda guardado.</p>';
+      'mantiene una línea con HQ (sale de tu computadora; nada entra sin ella). Lo que el ' +
+      'soporte arregle sin preguntarte te llega por Telegram; lo demás te lo pide aquí abajo, ' +
+      'y cada cambio de ajuste se puede deshacer.</p>';
     var showReport = function (summarize) {
       var out = el("hqPreviewOut");
       out.style.display = "block";
@@ -5360,8 +5361,10 @@
       '<button class="btn btn-primary btn-sm" id="hqAskSend">Enviar a Olivaw HQ</button> ' +
       '<span class="pill" id="hqAskPill" style="display:none"></span>' +
       '<div id="hqTickets" style="margin-top:12px"></div></div>' +
+      '<div id="hqApprovals"></div>' +
       '<h2>Lo que hizo soporte en esta computadora</h2>' +
-      '<div class="card pad" id="hqDid"><span class="muted small">Leyendo…</span></div>';
+      '<div class="card pad" id="hqDid"><span class="muted small">Leyendo…</span></div>' +
+      '<div id="hqChanges"></div>';
   }
 
   function hqPaintSupport() {
@@ -5396,6 +5399,43 @@
           var inp = document.querySelector('[data-hqrt="' + id + '"]');
           b.disabled = true;
           api("hq/support/reply", { ticket: id, text: inp.value }).then(hqPaintSupport);
+        };
+      });
+      var pend = (r.approvals || []).filter(function (a) { return a.status === "pendiente"; });
+      el("hqApprovals").innerHTML = pend.length ? '<h2>Olivaw HQ te pide permiso</h2>' +
+        pend.map(function (a) {
+          return '<div class="card pad" style="margin-bottom:10px;border-left:3px solid ' +
+            'var(--warn,#f0b44c)"><b>' + esc(a.label) + '</b><div class="small muted" ' +
+            'style="margin:4px 0 8px">Pedido ' + esc(hqWhen(a.at)) + '. Vence en 24 horas.</div>' +
+            '<button class="btn btn-primary btn-xs" data-hqap="' + esc(a.id) + '" data-yes="1">' +
+            'Permitir</button> <button class="btn btn-soft btn-xs" data-hqap="' + esc(a.id) +
+            '" data-yes="0">No permitir</button> <span class="pill" data-hqapp="' + esc(a.id) +
+            '" style="display:none"></span></div>';
+        }).join("") : "";
+      Array.prototype.forEach.call(document.querySelectorAll("[data-hqap]"), function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute("data-hqap");
+          var p = document.querySelector('[data-hqapp="' + id + '"]');
+          p.style.display = "inline-flex";
+          runTest(b, p, function () {
+            return api("hq/support/decide", { id: id, yes: b.getAttribute("data-yes") === "1" });
+          }, "Aplicando…").then(function () { setTimeout(hqPaintSupport, 1200); });
+        };
+      });
+      var ch = (r.changes || []).filter(function (c) { return c.route === "set_setting"; });
+      el("hqChanges").innerHTML = ch.length ? '<h2>Ajustes que cambió el soporte</h2>' +
+        '<div class="card pad">' + ch.map(function (c) {
+          return '<div class="row small" style="align-items:center;gap:8px;margin:4px 0">' +
+            '<span class="grow">' + esc(hqWhen(c.at)) + ' · ' + esc((c.args || {}).clave) +
+            ' (' + esc((c.args || {}).agente || "") + '): ' + esc(String(c.old)) + ' → ' +
+            esc(String(c.new)) + '</span>' + (c.undone ? '<span class="pill">Deshecho</span>' :
+            '<button class="btn btn-soft btn-xs" data-hqundo="' + esc(c.id) + '">Deshacer</button>') +
+            '</div>';
+        }).join("") + '</div>' : "";
+      Array.prototype.forEach.call(document.querySelectorAll("[data-hqundo]"), function (b) {
+        b.onclick = function () {
+          b.disabled = true;
+          api("hq/support/undo", { id: b.getAttribute("data-hqundo") }).then(hqPaintSupport);
         };
       });
       var did = r.history || [];

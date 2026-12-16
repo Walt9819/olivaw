@@ -45,6 +45,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="olivaw-hqsup-")
     try:
         unit(tmp)
+        fixes(tmp)
         e2e(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -127,6 +128,83 @@ def unit(tmp):
     check("a message from HQ is kept once", n == 1 and len(S.tickets(inst)[0]["messages"]) == 1)
     check("and again from the hello: still once", S.take_messages(inst, [{"id": "msg_1", "ticket_id": "tk_1",
                                                                          "text": "Hola"}]) == 0)
+
+
+def fixes(tmp):
+    print("=== repairs: only with the second switch ===")
+    inst = os.path.join(tmp, "fix")
+    os.makedirs(inst)
+    io.open(os.path.join(inst, "VERSION"), "w").write("1.0.103\n")
+    H.save(inst, {"install_id": "ins_" + "e" * 20, "url": "http://127.0.0.1:9",
+                  "consent": dict(H.default_consent(), support_read=True, support_fix=False,
+                                  preapproved=["reconnect_channel", "set_setting"])})
+    H._vault()._seal(inst, H.SECRET_KEY, SECRET)
+    ran, told = [], []
+    real = dict(S.FIX)
+    for k in ("reconnect_channel", "restart_brain", "restart_agent", "apply_update", "repair_plugin"):
+        S.FIX[k] = (lambda name: lambda i, a: ran.append((name, a)) or
+                    {"done": True, "detail": "%s hecho" % name})(k)
+    note = told.append
+    try:
+        r = S.handle_call(inst, frame("reconnect_channel", {"agente": "default"}), notify=note)
+        check("no repair with 'puede arreglar' off", r["error"] == "no_consent_fix" and not ran, r)
+        d = H.load(inst)
+        d["consent"]["support_fix"] = True
+        H.save(inst, d)
+
+        print("=== pre-approved: at once, and the owner is told ===")
+        r = S.handle_call(inst, frame("reconnect_channel", {"agente": "default"}), notify=note)
+        check("a pre-approved repair runs", r["ok"] and ran == [("reconnect_channel", {"agente": "default"})], r)
+        check("and the owner hears about it on Telegram", told and "pre-aprobado" in told[-1], told)
+
+        print("=== anything else: the owner decides ===")
+        r = S.handle_call(inst, frame("restart_brain", {"agente": "default"}), notify=note)
+        check("a repair not pre-approved does not run", r["error"] == "needs_approval" and len(ran) == 1, r)
+        aid = r["data"]["approval"]
+        check("it waits in the console", S.approvals(inst, pending_only=True)[0]["id"] == aid)
+        check("and the owner is asked on Telegram", "permiso" in told[-1], told[-1])
+        r = S.decide(inst, aid, True)
+        check("approved, it runs", r["ok"] and ran[-1][0] == "restart_brain", r)
+        check("once", not S.decide(inst, aid, True)["ok"] and len(ran) == 2)
+        r = S.handle_call(inst, frame("apply_update"), notify=note)
+        r2 = S.decide(inst, r["data"]["approval"], False)
+        check("refused, it never runs", r2["ok"] and len(ran) == 2, r2)
+        r = S.handle_call(inst, frame("repair_plugin"), notify=note)
+        d = H.load(inst)
+        for a in d["approvals"]:
+            if a["id"] == r["data"]["approval"]:
+                a["at"] -= S.APPROVAL_TTL_S + 60
+        H.save(inst, d)
+        check("a request older than a day has expired", not S.decide(inst, r["data"]["approval"], True)["ok"]
+              and len(ran) == 2)
+        hist = S.history(inst, 10)
+        check("the log says which waited for the owner", any(h["error"] == "esperando tu permiso" for h in hist))
+
+        print("=== settings: always asked, always undoable ===")
+        from wizard import olivaw_plugin as OP
+        before = OP.group_seconds(None)
+        r = S.handle_call(inst, frame("set_setting", {"agente": "default", "clave": "agrupar_mensajes_s",
+                                                       "valor": "25"}), notify=note)
+        check("a settings change asks, even if listed as pre-approved", r["error"] == "needs_approval", r)
+        r = S.decide(inst, r["data"]["approval"], True)
+        check("approved, the setting changes", r["ok"] and OP.group_seconds(None) == 25, (r, OP.group_seconds(None)))
+        ch = S.changes(inst)[0]
+        check("the change keeps the old value", ch["old"] == before and ch["new"] == 25, ch)
+        r = S.undo(inst, ch["id"])
+        check("and it can be undone from the console", r["ok"] and OP.group_seconds(None) == before, r)
+        check("once", not S.undo(inst, ch["id"])["ok"])
+        r = S.handle_call(inst, frame("set_setting", {"clave": "borrar_todo", "valor": "1"}), notify=note)
+        r = S.decide(inst, r["data"]["approval"], True)
+        check("an unknown setting is not changed", not r["ok"], r)
+    finally:
+        S.FIX.update(real)
+    # The REAL repair, with names that must never reach a restart: resolve_profile refuses
+    # them before anything runs.
+    for bad in ("../../etc", "noexiste"):
+        r = S.run_fix(inst, "reconnect_channel", {"agente": bad})
+        check("a repair for agent %r is refused before it runs" % bad, r["done"] is False, r)
+    check("the repair list is exactly the pre-approvable ones plus settings",
+          set(S.FIX) == {k for k, _l, _d in H.PREAPPROVABLE} | {"set_setting"}, set(S.FIX))
 
 
 def free_port():
