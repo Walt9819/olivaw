@@ -164,6 +164,24 @@ def run(inst):
     r = H.tick(inst, now=now + 25 * 3600)
     check("after a day it says hello", r is not None and r["ok"], r)
 
+    section("recommendations: from HQ to the owner, and back")
+    iid = H.load(inst)["install_id"]
+    rid = admin("POST", "/admin/recommendations", {"install": iid, "title": "Automatiza tu reporte",
+                                                   "body": "Una rutina cada lunes."})["id"]
+    r = H.hello(inst)
+    check("it arrives with the next hello", r["ok"] and r["new_recommendations"] == 1, r)
+    check("and the console has it", H.status(inst)["recommendations"][0]["title"] ==
+          "Automatiza tu reporte")
+    check("only once", H.hello(inst)["new_recommendations"] == 0)
+    r = H.answer(inst, rid, "interesa")
+    check("the owner answers", r["ok"] and "Olivaw HQ" in r["detail"], r)
+    got = admin("GET", "/admin/recommendations?install=" + iid)["recommendations"]
+    check("HQ sees the answer", got[0]["answer"] == "interesa", got)
+    check("a made-up answer is refused", not H.answer(inst, rid, "quizas")["ok"])
+    lsrc = io.open(os.path.join(ROOT, "src", "launcher.py"), encoding="utf-8").read()
+    check("a new one is announced on Telegram", "new_recommendations" in lsrc and
+          "Olivaw HQ te dejó" in lsrc)
+
     section("HQ unreachable: saved here, told later")
     d = H.load(inst)
     d["url"] = "http://127.0.0.1:9"          # nothing listens there
@@ -214,7 +232,8 @@ def run(inst):
     check("unreachable from a phone", not pairing.allowed("hq/status", ["all"]) and
           not pairing.allowed("hq/consent", ["all"]))
     ssrc = io.open(os.path.join(ROOT, "src", "wizard", "wizard_server.py"), encoding="utf-8").read()
-    for route in ("hq/status", "hq/enroll", "hq/consent", "hq/sent", "hq/leave"):
+    for route in ("hq/status", "hq/enroll", "hq/consent", "hq/sent", "hq/leave",
+                  "hq/report/preview", "hq/recommendation/answer"):
         check("console route %s" % route, 'route == "%s"' % route in ssrc)
     lsrc = io.open(os.path.join(ROOT, "src", "launcher.py"), encoding="utf-8").read()
     check("the supervisor says hello on its own thread", 'name="olivaw-hq"' in lsrc and

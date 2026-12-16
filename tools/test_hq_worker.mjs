@@ -78,11 +78,30 @@ check("HQ refuses a report once consent is withdrawn", r.status === 403 && r.err
 r = await j(await call(env, "GET", B + "/admin/installs", { headers: ADM }));
 check("installs are listed without their secrets", r.installs.length === 1 && !("secret" in r.installs[0]));
 
+// recommendations
+r = await j(await call(env, "POST", B + "/admin/recommendations", { headers: ADM, body: JSON.stringify({ install: id, title: "Automatiza tu reporte", body: "Una rutina semanal…" }) }));
+check("a recommendation is written for an install", r.ok && /^rec_[0-9a-f]{16}$/.test(r.id), r);
+const rid = r.id;
+r = await j(await call(env, "POST", B + "/admin/recommendations", { headers: ADM, body: JSON.stringify({ install: "ins_nope", title: "x", body: "y" }) }));
+check("not for an install that does not exist", r.status === 404);
+r = await signedCall(id, secret, "/v1/hello", {});
+check("it rides back on the next hello", r.recommendations.length === 1 && r.recommendations[0].title === "Automatiza tu reporte", r);
+r = await signedCall(id, secret, "/v1/hello", {});
+check("once", r.recommendations.length === 0);
+r = await signedCall(id, secret, "/v1/recommendations/answer", { id: rid, answer: "interesa", comment: "sí" });
+check("the customer's answer is recorded", r.ok, r);
+r = await signedCall(id, secret, "/v1/recommendations/answer", { id: rid, answer: "tal vez" });
+check("only known answers", r.status === 400);
+r = await j(await call(env, "GET", B + "/admin/recommendations?install=" + id, { headers: ADM }));
+check("HQ sees the answer", r.recommendations[0].answer === "interesa" && r.recommendations[0].delivered_at, r);
+
 // leaving
 r = await signedCall(id, secret, "/v1/leave", { erase: true });
 check("leaving with erase deletes everything sent", r.ok && r.erased);
 r = await j(await call(env, "GET", B + "/admin/reports?install=" + id, { headers: ADM }));
 check("no reports remain", r.reports.length === 0);
+r = await j(await call(env, "GET", B + "/admin/recommendations?install=" + id, { headers: ADM }));
+check("nor recommendations", r.recommendations.length === 0);
 r = await signedCall(id, secret, "/v1/hello", {});
 check("a revoked install is refused", r.status === 403 && r.error === "revoked");
 

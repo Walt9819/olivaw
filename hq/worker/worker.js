@@ -48,12 +48,18 @@ export default {
           return await signed(request, env, url, report);
         case "POST /v1/leave":
           return await signed(request, env, url, leave);
+        case "POST /v1/recommendations/answer":
+          return await signed(request, env, url, answerRec);
         case "POST /admin/codes":
           return await admin(request, env, makeCode);
         case "GET /admin/installs":
           return await admin(request, env, listInstalls);
         case "GET /admin/reports":
           return await admin(request, env, (r, e) => listReports(r, e, url));
+        case "POST /admin/recommendations":
+          return await admin(request, env, makeRec);
+        case "GET /admin/recommendations":
+          return await admin(request, env, (r, e) => listRecs(r, e, url));
         default:
           return json({ ok: false, error: "not_found" }, 404);
       }
@@ -137,7 +143,32 @@ async function hello(env, id, body) {
   await env.DB.prepare(
     "UPDATE installs SET last_seen = ?, version = ?, os = ?, consent = ? WHERE id = ?")
     .bind(now(), short(body.version, 32), short(body.os, 32), JSON.stringify(consent), id).run();
-  return json({ ok: true, time: now(), consent });
+  // Recommendations waiting for this install ride back on the hello, once each.
+  const recs = await env.DB.prepare(
+    "SELECT id, created_at, title, body FROM recommendations " +
+    "WHERE install_id = ? AND delivered_at IS NULL ORDER BY created_at LIMIT 20").bind(id).all();
+  const list = recs.results || [];
+  for (const r of list) {
+    await env.DB.prepare("UPDATE recommendations SET delivered_at = ? WHERE id = ?")
+      .bind(now(), r.id).run();
+  }
+  return json({ ok: true, time: now(), consent, recommendations: list });
+}
+
+const ANSWERS = ["interesa", "no", "hecha"];
+
+async function answerRec(env, id, body) {
+  const rid = String(body.id || "");
+  const answer = String(body.answer || "");
+  if (!/^rec_[0-9a-f]{16}$/.test(rid) || !ANSWERS.includes(answer)) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  const r = await env.DB.prepare(
+    "UPDATE recommendations SET answer = ?, comment = ?, answered_at = ? " +
+    "WHERE id = ? AND install_id = ?")
+    .bind(answer, short(body.comment, 1000), now(), rid, id).run();
+  if (!r.meta || r.meta.changes !== 1) return json({ ok: false, error: "not_found" }, 404);
+  return json({ ok: true });
 }
 
 async function report(env, id, body) {
@@ -165,6 +196,7 @@ async function leave(env, id, body) {
   let erased = false;
   if (body.erase === true) {
     await env.DB.prepare("DELETE FROM reports WHERE install_id = ?").bind(id).run();
+    await env.DB.prepare("DELETE FROM recommendations WHERE install_id = ?").bind(id).run();
     erased = true;
   }
   log("left", { install: id, erased });
@@ -196,6 +228,30 @@ async function makeCode(request, env) {
     .bind(code.replace("-", ""), customer, short(body.note, 500), now(), now() + days * 86400)
     .run();
   return json({ ok: true, code, customer, expires_in_days: days });
+}
+
+async function makeRec(request, env) {
+  const body = (await readJson(request)) || {};
+  const install = String(body.install || "");
+  const title = short(body.title, 140);
+  const text = short(body.body, 4000);
+  if (!title || !text) return json({ ok: false, error: "title_and_body_required" }, 400);
+  const inst = await env.DB.prepare("SELECT id, revoked_at FROM installs WHERE id = ?")
+    .bind(install).first();
+  if (!inst || inst.revoked_at) return json({ ok: false, error: "no_such_install" }, 404);
+  const rid = "rec_" + hex(randomBytes(8));
+  await env.DB.prepare(
+    "INSERT INTO recommendations (id, install_id, created_at, title, body) VALUES (?, ?, ?, ?, ?)")
+    .bind(rid, install, now(), title, text).run();
+  return json({ ok: true, id: rid });
+}
+
+async function listRecs(request, env, url) {
+  const id = url.searchParams.get("install") || "";
+  const q = id
+    ? env.DB.prepare("SELECT * FROM recommendations WHERE install_id = ? ORDER BY created_at DESC LIMIT 200").bind(id)
+    : env.DB.prepare("SELECT * FROM recommendations ORDER BY created_at DESC LIMIT 200");
+  return json({ ok: true, recommendations: (await q.all()).results || [] });
 }
 
 async function listInstalls(request, env) {

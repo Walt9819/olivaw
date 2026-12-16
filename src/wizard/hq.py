@@ -312,6 +312,14 @@ def hello(install_dir):
         if not d.get("install_id"):
             return {"ok": False, "detail": "No conectado."}
         if st == 200 and data.get("ok"):
+            have = {r.get("id") for r in d.get("recommendations") or []}
+            fresh = [{"id": r.get("id"), "title": str(r.get("title") or "")[:140],
+                      "body": str(r.get("body") or "")[:4000],
+                      "received_at": time.time(), "answer": ""}
+                     for r in (data.get("recommendations") or [])
+                     if isinstance(r, dict) and r.get("id") and r.get("id") not in have]
+            if fresh:
+                d["recommendations"] = (d.get("recommendations") or []) + fresh
             d["last_hello"] = time.time()
             d["last_error"] = ""
             d["synced_consent"] = d.get("consent_at") or d.get("enrolled_at")
@@ -319,7 +327,31 @@ def hello(install_dir):
             d["last_error"] = _say(data, st)
             d["last_try"] = time.time()
         save(install_dir, d)
-    return {"ok": st == 200 and bool(data.get("ok")), "detail": d.get("last_error", "")}
+    return {"ok": st == 200 and bool(data.get("ok")), "detail": d.get("last_error", ""),
+            "new_recommendations": len(fresh) if st == 200 and data.get("ok") else 0}
+
+
+REC_ANSWERS = ("interesa", "no", "hecha")
+
+
+def answer(install_dir, rec_id, ans, comment=""):
+    """The owner's answer to a recommendation: kept here and told to HQ."""
+    if ans not in REC_ANSWERS:
+        return {"ok": False, "detail": "Respuesta no válida."}
+    with _lock:
+        d = load(install_dir)
+        recs = d.get("recommendations") or []
+        hit = [r for r in recs if r.get("id") == rec_id]
+        if not hit:
+            return {"ok": False, "detail": "No encuentro esa recomendación."}
+        hit[0]["answer"] = ans
+        hit[0]["answered_at"] = time.time()
+        save(install_dir, d)
+    st, data = _signed(install_dir, "/v1/recommendations/answer",
+                       {"id": rec_id, "answer": ans, "comment": (comment or "")[:1000]})
+    ok = st == 200 and data.get("ok")
+    return {"ok": True, "detail": "Gracias, se lo hice saber a Olivaw HQ." if ok else
+            "Guardado aquí; no pude avisar a Olivaw HQ ahora (%s)." % _say(data, st)}
 
 
 def leave(install_dir, erase=False, force=False):
@@ -357,6 +389,7 @@ def status(install_dir):
             "consent": consent(install_dir), "last_hello": d.get("last_hello"),
             "last_error": d.get("last_error") or "",
             "last_report_period": d.get("last_report_period") or "",
+            "recommendations": list(reversed(d.get("recommendations") or []))[:30],
             "last_report_at": d.get("last_report_at"),
             "catalog": {"preapprovable": [{"id": k, "label": l} for k, l, _d in PREAPPROVABLE],
                         "always_asks": list(ALWAYS_ASKS), "never": list(NEVER),
@@ -366,12 +399,29 @@ def status(install_dir):
 REPORT_HOUR = 9          # Monday, local time: last week's report goes after this hour
 
 
-def preview(install_dir, period=None, now=None):
-    """What the report for `period` (default: this week so far) says - computed, not sent."""
-    from . import hq_report  # noqa: PLC0415
+def preview(install_dir, period=None, now=None, summarize=False):
+    """What the report for `period` (default: this week so far) says - computed, not sent.
+    With summarize, the local brain writes this week's summary now (a minute or so)."""
+    from . import hq_insights, hq_report  # noqa: PLC0415
     now = now or time.time()
     period = period or hq_report.this_week(now)
-    return hq_report.build(install_dir, period, load(install_dir).get("install_id") or "")
+    iid = load(install_dir).get("install_id") or ""
+    rep = hq_report.build(install_dir, period, iid)
+    rep["insights"] = (hq_insights.generate(install_dir, period, iid) if summarize
+                       else hq_insights.cached(install_dir, period)
+                       or {"pendiente": "El resumen lo escribe tu agente al enviar el informe."})
+    return rep
+
+
+def insights_for(install_dir, period, runner=None):
+    """The week's summary: the one already written (so what was previewed is what goes),
+    or written now by the local brain."""
+    from . import hq_insights  # noqa: PLC0415
+    got = hq_insights.cached(install_dir, period)
+    if got and not got.get("error"):
+        return got
+    return hq_insights.generate(install_dir, period, load(install_dir).get("install_id") or "",
+                                runner=runner)
 
 
 def report_due(install_dir, now=None):
@@ -399,6 +449,7 @@ def send_report(install_dir, period, now=None):
     now = now or time.time()
     d = load(install_dir)
     rep = hq_report.build(install_dir, period, d.get("install_id") or "")
+    rep["insights"] = insights_for(install_dir, period)
     st, data = _signed(install_dir, "/v1/reports", {"period": period, "report": rep})
     ok = st == 200 and bool(data.get("ok"))
     with _lock:

@@ -5284,7 +5284,8 @@
           esc(st.last_report_period) + '</b> (' + esc(hqWhen(st.last_report_at)) + ').</div>' :
           '<div style="margin-top:6px">Se envía los lunes por la mañana, con la semana anterior.</div>') +
         '<button class="btn btn-soft btn-xs" id="hqPreview" style="margin-top:8px">Ver el informe ' +
-        'de esta semana</button><pre class="small mono" id="hqPreviewOut" style="display:none;' +
+        'de esta semana</button> <button class="btn btn-soft btn-xs" id="hqSummarize" ' +
+        'style="margin-top:8px">Pedir a mi agente el resumen de la semana</button><pre class="small mono" id="hqPreviewOut" style="display:none;' +
         'white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:8px"></pre>') +
       hqSwitch("support_read", c.support_read, "Soporte: puede ver",
         'El agente de soporte de HQ puede ver el estado de tus agentes y canales, tus ajustes ' +
@@ -5298,14 +5299,17 @@
       '</ul><span class="pill" id="hqPill" style="display:none;margin-top:10px"></span>' +
       '<p class="small muted" style="margin-top:12px">El soporte se activa en las próximas ' +
       'versiones de Olivaw. Lo que decidas aquí queda guardado, y Olivaw HQ ya lo conoce.</p>';
-    el("hqPreview").onclick = function () {
+    var showReport = function (summarize) {
       var out = el("hqPreviewOut");
       out.style.display = "block";
-      out.textContent = "Contando…";
-      api("hq/report/preview", {}).then(function (r) {
+      out.textContent = summarize ? "Tu agente está leyendo la semana, aquí en tu computadora " +
+        "(tarda un minuto o dos)…" : "Contando…";
+      api("hq/report/preview", { summarize: !!summarize }).then(function (r) {
         out.textContent = r && r.ok ? JSON.stringify(r.report, null, 2) : "No pude contarlo.";
       }).catch(function () { out.textContent = "No pude contarlo."; });
     };
+    el("hqPreview").onclick = function () { showReport(false); };
+    el("hqSummarize").onclick = function () { showReport(true); };
     var save = function (body) {
       var p = el("hqPill");
       p.style.display = "inline-flex";
@@ -5331,10 +5335,25 @@
     hqPaintMore();
   }
 
+  function hqRecs(st) {
+    var recs = st.recommendations || [];
+    if (!recs.length) return '';
+    var lab = { interesa: "Te interesó", no: "No te interesó", hecha: "Ya la hiciste" };
+    return '<h2>Recomendaciones de Olivaw HQ</h2>' + recs.map(function (r) {
+      return '<div class="card pad" style="margin-bottom:10px"><b>' + esc(r.title) + '</b>' +
+        '<div class="small" style="white-space:pre-wrap;margin:6px 0">' + esc(r.body) + '</div>' +
+        (r.answer ? '<span class="pill ok">' + esc(lab[r.answer] || r.answer) + '</span>' :
+          '<button class="btn btn-primary btn-xs" data-hqrec="' + esc(r.id) + '" data-a="interesa">' +
+          'Me interesa</button> <button class="btn btn-soft btn-xs" data-hqrec="' + esc(r.id) +
+          '" data-a="hecha">Ya lo hago</button> <button class="btn btn-soft btn-xs" ' +
+          'data-hqrec="' + esc(r.id) + '" data-a="no">No, gracias</button>') + '</div>';
+    }).join("");
+  }
+
   function hqPaintMore() {
     var box = el("hqMore");
     if (!box) return;
-    box.innerHTML =
+    box.innerHTML = hqRecs(HQ.st || {}) +
       '<h2>Lo que ha salido hacia Olivaw HQ</h2>' +
       '<div class="card pad" id="hqSent"><span class="muted small">Leyendo…</span></div>' +
       '<h2>Desconectar</h2><div class="card pad">' +
@@ -5352,6 +5371,14 @@
           '</pre></details>';
       }).join("") : '<span class="muted small">Nada todavía.</span>';
     }).catch(function () {});
+    Array.prototype.forEach.call(document.querySelectorAll("[data-hqrec]"), function (b) {
+      b.onclick = function () {
+        b.disabled = true;
+        api("hq/recommendation/answer", { id: b.getAttribute("data-hqrec"),
+                                            answer: b.getAttribute("data-a") })
+          .then(function () { loadHq(); });
+      };
+    });
     el("hqLeave").onclick = function () {
       var force = el("hqLeave").getAttribute("data-force") === "1";
       if (!force && !confirm("¿Desconectar esta computadora de Olivaw HQ?")) return;

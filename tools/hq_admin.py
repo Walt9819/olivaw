@@ -3,7 +3,9 @@
 
   python tools/hq_admin.py code "Clínica Ruiz" [--note "plan pro"] [--days 14]
   python tools/hq_admin.py installs
-  python tools/hq_admin.py reports [--install ins_...] [--limit 20]
+  python tools/hq_admin.py reports [--install ins_...] [--limit 20] [--json]
+  python tools/hq_admin.py recommend ins_... "Título" "Texto de la recomendación"
+  python tools/hq_admin.py recommendations [--install ins_...]
 
 The admin token comes from OLIVAW_HQ_ADMIN, or is asked for (never echoed). The URL from
 OLIVAW_HQ_URL, default the deployed worker.
@@ -58,6 +60,43 @@ def when(t):
     return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if t else "-"
 
 
+def readable(b):
+    t = b.get("totals") or {}
+    lines = ["  %s conversaciones, %s mensajes, %s días activos, %s de %s agentes activos" % (
+        t.get("sessions"), t.get("messages"), t.get("active_days"), t.get("active_agents"),
+        t.get("agents"))]
+    ch = b.get("by_channel") or {}
+    if ch:
+        lines.append("  canales: " + ", ".join("%s %s" % (k, v.get("messages")) for k, v in
+                                                sorted(ch.items(), key=lambda kv: -kv[1]["messages"])))
+    rt = b.get("routines") or {}
+    lines.append("  rutinas: %s corridas, %s fallaron; límites: %s; errores: %s" % (
+        rt.get("runs"), rt.get("failed"), b.get("limits") or "ninguno",
+        (b.get("trouble") or {}).get("errors")))
+    i = b.get("insights") or {}
+    if i.get("error") or i.get("pendiente"):
+        lines.append("  resumen: (%s)" % (i.get("error") or "pendiente"))
+    elif i:
+        lines.append("  giro: %s" % i.get("industry"))
+        lines.append("  trabajo: " + ", ".join("%s %s%%" % (w["category"], w["share"])
+                                              for w in i.get("work") or []))
+        if i.get("topics"):
+            lines.append("  temas: " + "; ".join(i["topics"]))
+        if i.get("skills_used"):
+            lines.append("  habilidades usadas: " + ", ".join(
+                "%s(%s)" % (u.get("name") or "propia:" + str(u.get("category")), u["uses"])
+                for u in i["skills_used"][:12]))
+        for c in i.get("skills_created") or []:
+            lines.append("  habilidad creada [%s]: %s" % (c["category"], c.get("description")))
+        if i.get("friction"):
+            lines.append("  fricción: " + ", ".join(i["friction"]))
+        for o in i.get("opportunities") or []:
+            lines.append("  oportunidad: " + o)
+        if i.get("summary"):
+            lines.append("  resumen: " + i["summary"])
+    return "\n".join(lines)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -69,6 +108,13 @@ def main():
     r = sub.add_parser("reports")
     r.add_argument("--install", default="")
     r.add_argument("--limit", type=int, default=20)
+    r.add_argument("--json", action="store_true")
+    rc = sub.add_parser("recommend")
+    rc.add_argument("install")
+    rc.add_argument("title")
+    rc.add_argument("body")
+    rl = sub.add_parser("recommendations")
+    rl.add_argument("--install", default="")
     a = ap.parse_args()
     if a.cmd == "code":
         out = call("POST", "/admin/codes", {"customer": a.customer, "note": a.note, "days": a.days})
@@ -81,12 +127,25 @@ def main():
             print("%s  %-28s v%-8s visto %s  %s%s" % (
                 i["id"], i["customer"][:28], i.get("version") or "?", when(i.get("last_seen")),
                 ",".join(on) or "todo apagado", "  [DESCONECTADO]" if i.get("revoked_at") else ""))
+    elif a.cmd == "recommend":
+        out = call("POST", "/admin/recommendations",
+                   {"install": a.install, "title": a.title, "body": a.body})
+        print("Enviada (%s). Le llega en su siguiente conexión, como mucho en un día, con "
+              "aviso por Telegram." % out["id"])
+    elif a.cmd == "recommendations":
+        q = "?" + urllib.parse.urlencode({"install": a.install}) if a.install else ""
+        for r in call("GET", "/admin/recommendations" + q)["recommendations"]:
+            state = r.get("answer") or ("entregada" if r.get("delivered_at") else "pendiente")
+            print("%s  %s  %-10s %s" % (r["install_id"], when(r["created_at"]), state, r["title"]))
     else:
         q = "?" + urllib.parse.urlencode({k: v for k, v in (("install", a.install),
                                                              ("limit", a.limit)) if v})
         for rep in call("GET", "/admin/reports" + q)["reports"]:
             print("== %s %s (%s)" % (rep["install_id"], rep["period"], when(rep["received_at"])))
-            print(json.dumps(rep["body"], ensure_ascii=False, indent=1))
+            if a.json:
+                print(json.dumps(rep["body"], ensure_ascii=False, indent=1))
+                continue
+            print(readable(rep["body"]))
 
 
 if __name__ == "__main__":

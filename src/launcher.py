@@ -1567,6 +1567,11 @@ def _maybe_hq():
             r = _hq.tick(INSTALL_DIR)
             if r is not None and not r.get("ok"):
                 log(f"hq: hello failed - {r.get('detail', '')}")
+            n = (r or {}).get("new_recommendations") or 0
+            if n:
+                notify(load_config(),
+                       "💡 Olivaw HQ te dejó %s. Míralas en Olivaw → Olivaw HQ."
+                       % ("una recomendación" if n == 1 else "%d recomendaciones" % n))
         except Exception as e:  # noqa: BLE001
             log(f"hq: {e}")
 
