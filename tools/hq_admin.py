@@ -22,8 +22,26 @@ sys.stdout.reconfigure(encoding="utf-8")
 URL = (os.environ.get("OLIVAW_HQ_URL") or "https://olivaw-hq.olivaw.workers.dev").rstrip("/")
 
 
+INSTALL = os.path.join(os.environ.get("LOCALAPPDATA", ""), "HermesBridge")
+
+
+def admin_token():
+    """Env first; then the token sealed in this computer's keychain when HQ was deployed
+    (vault key "hq:admin" in the Olivaw install); else ask, without echo."""
+    tok = os.environ.get("OLIVAW_HQ_ADMIN")
+    if tok:
+        return tok
+    try:
+        sys.path.insert(0, os.path.join(INSTALL, "src"))
+        from wizard import vault  # noqa: PLC0415
+        tok = vault._unseal(INSTALL, "hq:admin")
+    except Exception:  # noqa: BLE001
+        tok = None
+    return tok or getpass.getpass("Token de administrador: ")
+
+
 def call(method, path, body=None):
-    tok = os.environ.get("OLIVAW_HQ_ADMIN") or getpass.getpass("Token de administrador: ")
+    tok = admin_token()
     req = urllib.request.Request(URL + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": "Bearer " + tok,

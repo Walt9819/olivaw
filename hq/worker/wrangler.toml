@@ -9,7 +9,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "olivaw-hq"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "ddba0259-2159-4b7e-8300-0dbd3a362381"
 migrations_dir = "migrations"
 
 # ADMIN_TOKEN is a secret (npx wrangler secret put ADMIN_TOKEN), never a var here.
