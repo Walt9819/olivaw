@@ -197,7 +197,8 @@ globalThis.fetch = async (u, init) => {
   const method = s.split("/").pop();
   const p = JSON.parse(init.body || "{}");
   const result = method === "sendMessage" ? { message_id: ++tgMsgId } :
-    method === "getMe" ? { username: "olivaw_support_bot" } : true;
+    method === "getMe" ? { username: "olivaw_support_bot" } :
+    method === "getChat" ? { id: p.chat_id, first_name: "Rodrigo", username: "rodri" } : true;
   sentTg.push({ method, token: s.split("/")[3], ...p, message_id: result.message_id });
   return new Response(JSON.stringify({ ok: true, result }));
 };
@@ -300,6 +301,28 @@ check("paging walks every row exactly once", all.length === nMsgs && new Set(all
 r = await j(await call(env, "GET", B + `/admin/export?table=ticket_messages&since=${cur.since}&rid=${cur.rid}`, { headers: ADM }));
 check("and from the cursor on, nothing new is nothing", r.rows.length === 0 && !r.more);
 
+// someone on the team, before they have an Olivaw
+r = await j(await call(env, "POST", B + "/admin/telegram/contact", { body: JSON.stringify({ chat_id: "777", name: "R" }) }));
+check("team contacts are admin-only", r.ok === false, r);
+r = await j(await call(env, "POST", B + "/admin/telegram/contact", { headers: ADM, body: JSON.stringify({ chat_id: "777", check: true }) }));
+check("check says who the chat is and saves nothing", r.ok && r.chat.first_name === "Rodrigo" &&
+      env.DB._db.prepare("SELECT count(*) n FROM tg_links WHERE chat_id = '777'").get().n === 0, r);
+r = await j(await call(env, "POST", B + "/admin/telegram/contact", { headers: ADM, body: JSON.stringify({ chat_id: "777", name: "Rodrigo (equipo Olivaw)", hello: "Hola, ya te puedo contestar" }) }));
+check("a team contact is saved and greeted", r.ok && /^ins_[0-9a-f]{20}$/.test(r.install) && r.hello_sent && /ya te puedo/.test(lastTo(777).text), r);
+const team = r.install;
+check("as an install of kind equipo", env.DB._db.prepare("SELECT kind FROM installs WHERE id = ?").get(team).kind === "equipo");
+r = await j(await call(env, "POST", B + "/admin/telegram/contact", { headers: ADM, body: JSON.stringify({ chat_id: "777", name: "Rodrigo" }) }));
+check("saving again keeps the same one", r.ok && r.install === team && !r.hello_sent, r);
+r = await tgPost({ chat: 777, text: "¿Cómo pruebo el modo SOS?" });
+const teamT = env.DB._db.prepare("SELECT * FROM tickets WHERE install_id = ?").all(team);
+check("what they write is a ticket the agent answers", teamT.length === 1 && teamT[0].channel === "telegram" && /Recibido/.test(lastTo(777).text), teamT);
+r = await j(await call(env, "GET", B + "/admin/installs", { headers: ADM }));
+check("the installs list says it is the team", r.installs.find((x) => x.id === team).kind === "equipo");
+r = await j(await call(env, "POST", B + "/admin/telegram/contact", { headers: ADM, body: JSON.stringify({ chat_id: "abc", name: "x" }) }));
+check("a chat id must be a number", r.ok === false && r.error === "bad_chat", r);
+r = await j(await call(env, "GET", B + "/admin/export?table=installs", { headers: ADM }));
+check("the export carries the kind, never the secret", r.rows.some((x) => x.kind === "equipo") && r.rows.every((x) => !("secret" in x)));
+
 // leaving
 r = await signedCall(id, secret, "/v1/leave", { erase: true });
 check("leaving with erase deletes everything sent", r.ok && r.erased);
@@ -317,7 +340,7 @@ r = await j(await call(env, "GET", B + "/admin/export?table=erasures", { headers
 check("the erase is exported, so mirrors delete it too", r.rows.length === 1 && r.rows[0].install_id === id, r.rows);
 r = await j(await call(env, "GET", B + "/admin/export?table=installs", { headers: ADM }));
 check("and the revoked install shows its revocation", r.rows[0].revoked_at > 0);
-check("and its Telegram chat is unlinked", env.DB._db.prepare("SELECT count(*) n FROM tg_links").get().n === 0);
+check("and its Telegram chat is unlinked", env.DB._db.prepare("SELECT count(*) n FROM tg_links WHERE install_id = ?").get(id).n === 0);
 r = await tgPost({ chat: 222, text: "¿sigues ahí?" });
 check("so it is treated as a stranger again", /Gracias/.test(lastTo(222).text));
 

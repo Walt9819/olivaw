@@ -80,5 +80,11 @@ check("an answer is read from the agent's JSON",
       G.parse('bla {"reply": "Hola", "escalate": false}')["reply"] == "Hola")
 check("no valid answer escalates", G.parse("nada")["escalate"] is True)
 
+tt = {"id": "tk_t", "install_id": "ins_" + "0" * 20, "channel": "telegram", "customer": "Rodrigo",
+      "messages": [{"who": "cliente", "text": "hola"}]}
+check("a team member is answered as a colleague",
+      "EQUIPO de Olivaw" in G.prompt_for(tt, {"kind": "equipo"}))
+check("a customer is not", "EQUIPO" not in G.prompt_for(tt, {"kind": "cliente"}))
+
 print("%d passed, %d failed" % (passed, failed))
 sys.exit(1 if failed else 0)

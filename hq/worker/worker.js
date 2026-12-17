@@ -89,6 +89,8 @@ export default {
             const b = (await readJson(r)) || {};
             return makeTgLink(e, String(b.install || ""));
           });
+        case "POST /admin/telegram/contact":
+          return await admin(request, env, tgContact);
         case "POST /admin/telegram/setup":
           return await admin(request, env, (r, e) => tgSetup(e, url));
         case "GET /admin/export":
@@ -343,7 +345,7 @@ async function supportStatus(request, env, url) {
 const EXPORT = {
   codes: ["code, customer, note, created_at, expires_at, used_at, install_id",
           "MAX(created_at, COALESCE(used_at, 0))"],
-  installs: ["id, customer, created_at, last_seen, version, os, consent, revoked_at",
+  installs: ["id, customer, created_at, last_seen, version, os, consent, revoked_at, kind",
              "MAX(created_at, COALESCE(last_seen, 0), COALESCE(revoked_at, 0))"],
   reports: ["install_id, period, received_at, body", "received_at"],
   recommendations: ["id, install_id, created_at, title, body, delivered_at, answer, comment, answered_at",
@@ -704,6 +706,48 @@ async function tgSetup(env, url) {
                 bot: me && me.ok ? me.result.username : null, owner: !!env.OWNER_CHAT_ID });
 }
 
+// Someone on the Olivaw team who wrote to the bot before having an Olivaw connected: their
+// chat becomes an install of kind 'equipo', so what they write is a ticket the support agent
+// answers as to a colleague. {chat_id, name, hello?, check?}. With check, it only says who
+// that chat is (Telegram's getChat), to be sure before saving anything.
+async function tgContact(request, env) {
+  const b = (await readJson(request)) || {};
+  const chat = String(b.chat_id || "").trim();
+  if (!/^-?\d{3,20}$/.test(chat)) return json({ ok: false, error: "bad_chat" }, 400);
+  const info = await tg(env, "getChat", { chat_id: chat });
+  if (!info || !info.ok) return json({ ok: false, error: "unknown_chat" }, 404);
+  const who = { first_name: info.result.first_name || "", last_name: info.result.last_name || "",
+                username: info.result.username || "" };
+  if (b.check) return json({ ok: true, chat: who });
+  const name = String(b.name || "").trim().slice(0, 80);
+  if (!name) return json({ ok: false, error: "bad_name" }, 400);
+  const linked = await env.DB.prepare(
+    "SELECT i.id, i.kind FROM tg_links l JOIN installs i ON i.id = l.install_id " +
+    "WHERE l.chat_id = ? AND i.revoked_at IS NULL").bind(chat).first();
+  let id;
+  if (linked && linked.kind !== "equipo") {
+    return json({ ok: false, error: "already_customer", install: linked.id }, 409);
+  } else if (linked) {
+    id = linked.id;
+    await env.DB.prepare("UPDATE installs SET customer = ? WHERE id = ?").bind(name, id).run();
+  } else {
+    id = "ins_" + hex(randomBytes(10));
+    await env.DB.prepare(
+      "INSERT INTO installs (id, customer, secret, created_at, consent, kind) " +
+      "VALUES (?, ?, ?, ?, ?, 'equipo')")
+      .bind(id, name, b64url(randomBytes(32)), now(),
+            JSON.stringify({ reports: false, support_read: false, support_fix: false, preapproved: [] }))
+      .run();
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO tg_links (chat_id, install_id, linked_at) VALUES (?, ?, ?)")
+      .bind(chat, id, now()).run();
+  }
+  log("tg_team", { install: id });
+  let sent = false;
+  if (b.hello) sent = !!(await tgSend(env, chat, String(b.hello).slice(0, 4000)));
+  return json({ ok: true, install: id, chat: who, hello_sent: sent });
+}
+
 async function tgStatus(request, env) {
   const info = await tg(env, "getWebhookInfo", {});
   const r = info && info.ok ? info.result : {};
@@ -866,7 +910,7 @@ async function listRecs(request, env, url) {
 
 async function listInstalls(request, env) {
   const r = await env.DB.prepare(
-    "SELECT id, customer, created_at, last_seen, version, os, consent, revoked_at " +
+    "SELECT id, customer, created_at, last_seen, version, os, consent, revoked_at, kind " +
     "FROM installs ORDER BY created_at DESC LIMIT 500").all();
   const rows = (r.results || []).map((x) => ({ ...x, consent: safeJson(x.consent) }));
   return json({ ok: true, installs: rows });

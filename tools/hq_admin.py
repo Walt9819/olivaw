@@ -16,6 +16,8 @@
   python tools/hq_admin.py telegram-link ins_...    (enlace de 30 min para conectar su chat con el bot)
   python tools/hq_admin.py telegram-setup           (registra el webhook del bot de soporte)
   python tools/hq_admin.py telegram-status
+  python tools/hq_admin.py telegram-contact <chat_id> "Nombre" [--hello TEXTO] [--check]
+                                                    (alguien del equipo: el agente le contesta)
 
 The admin token comes from OLIVAW_HQ_ADMIN, or is asked for (never echoed). The URL from
 OLIVAW_HQ_URL, default the deployed worker.
@@ -157,6 +159,11 @@ def main():
     tg.add_argument("install")
     sub.add_parser("telegram-setup")
     sub.add_parser("telegram-status")
+    tc = sub.add_parser("telegram-contact")
+    tc.add_argument("chat_id")
+    tc.add_argument("name", nargs="?", default="")
+    tc.add_argument("--hello", default="")
+    tc.add_argument("--check", action="store_true")
     rp = sub.add_parser("reply")
     rp.add_argument("ticket")
     rp.add_argument("text")
@@ -216,6 +223,15 @@ def main():
         print(json.dumps(call("POST", "/admin/telegram/setup", {}), indent=1, ensure_ascii=False))
     elif a.cmd == "telegram-status":
         print(json.dumps(call("GET", "/admin/telegram/status"), indent=1, ensure_ascii=False))
+    elif a.cmd == "telegram-contact":
+        r = call("POST", "/admin/telegram/contact", {"chat_id": a.chat_id, "name": a.name,
+                                                      "hello": a.hello, "check": a.check})
+        c = r.get("chat") or {}
+        print("Chat: %s %s%s" % (c.get("first_name", ""), c.get("last_name", ""),
+                                 (" (@%s)" % c["username"]) if c.get("username") else ""))
+        if not a.check:
+            print("Guardado como equipo: %s%s" % (r["install"],
+                                                  ". Saludo enviado." if r.get("hello_sent") else ""))
     elif a.cmd == "reply":
         out = call("POST", "/admin/tickets/reply", {"ticket": a.ticket, "text": a.text,
                                                      "status": a.status})

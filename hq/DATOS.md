@@ -19,7 +19,7 @@ reads them.
 
 | Table | Key | One row per | Notes |
 |---|---|---|---|
-| `installs` | `id` (`ins_` + 20 hex) | customer computer | `customer` is the label you wrote on the code: the only link to a person. `consent` is JSON `{reports, support_read, support_fix, preapproved[]}`. `revoked_at` is set when they leave. HQ also stores `secret` (the install's HMAC key); it is **never exported**. |
+| `installs` | `id` (`ins_` + 20 hex) | customer computer, or a team contact | `kind`: `cliente`, or `equipo` for someone on the Olivaw team linked by Telegram before having an Olivaw (`hq_admin.py telegram-contact`). `customer` is the label you wrote on the code: the only link to a person. `consent` is JSON `{reports, support_read, support_fix, preapproved[]}`. `revoked_at` is set when they leave. HQ also stores `secret` (the install's HMAC key); it is **never exported**. |
 | `codes` | `code` (10 chars, no dash) | enrolment code | `used_at` and `install_id` are set when it is used. |
 | `reports` | (`install_id`, `period`) | install × ISO week (`2026-W51`) | `body` is the weekly report as JSON; shape below. Re-sending a week replaces it. |
 | `recommendations` | `id` (`rec_…`) | recommendation you sent | `delivered_at` (picked up by their Olivaw), `answer` (`interesa`, `hecha` or `no`), `comment`. |

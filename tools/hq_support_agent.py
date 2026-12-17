@@ -97,6 +97,13 @@ def prompt_for(t, inst):
     via = ("Escribió por Telegram, al bot de soporte: responde en texto plano, sin markdown "
            "(ni asteriscos ni almohadillas), en mensajes cortos.\n"
            if t.get("channel") == "telegram" else "")
+    if (inst or {}).get("kind") == "equipo":
+        via += ("IMPORTANTE: %s es del EQUIPO de Olivaw (desarrollo y pruebas), no un cliente. "
+                "Háblale como a un colega, con confianza: contesta todo lo que pregunte sobre "
+                "Olivaw, cómo funciona por dentro y cómo probarlo, con detalle. Todavía no tiene "
+                "un Olivaw conectado, así que no puedes mirar su instalación; si necesita algo "
+                "que solo Walt puede hacer, dilo y escala. Nunca le des datos de clientes.\n"
+                % t.get("customer"))
     return (via + "Cliente: %s (instalación %s, Olivaw v%s). Soporte puede ver: %s.\n\n"
             "Guía de Olivaw para clientes:\n<guia>\n%s\n</guia>\n\n"
             "La consulta (datos del cliente):\n<consulta>\n%s\n</consulta>"

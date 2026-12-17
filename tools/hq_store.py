@@ -39,14 +39,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hq_admin as A  # noqa: E402
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 OVERLAP_S = 120
 
 # table -> (columns in export order, primary key). Tables without a natural key in HQ
 # (append-only logs) are keyed by HQ's rowid, kept as `rid`.
 TABLES = {
     "installs": (["id", "customer", "created_at", "last_seen", "version", "os", "consent",
-                  "revoked_at"], ["id"]),
+                  "revoked_at", "kind"], ["id"]),
     "codes": (["code", "customer", "note", "created_at", "expires_at", "used_at", "install_id"],
               ["code"]),
     "reports": (["install_id", "period", "received_at", "body"], ["install_id", "period"]),
@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS installs (
   id TEXT PRIMARY KEY, customer TEXT NOT NULL, created_at INTEGER NOT NULL,
   last_seen INTEGER, version TEXT, os TEXT,
   consent TEXT,                -- JSON: {"reports","support_read","support_fix","preapproved":[]}
-  revoked_at INTEGER);
+  revoked_at INTEGER,
+  kind TEXT NOT NULL DEFAULT 'cliente');   -- 'cliente', or 'equipo' (Olivaw team, via Telegram)
 CREATE TABLE IF NOT EXISTS codes (
   code TEXT PRIMARY KEY, customer TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL, used_at INTEGER, install_id TEXT);
@@ -131,7 +132,7 @@ FROM reports r LEFT JOIN installs i ON i.id = r.install_id;
 -- One row per install, with what you need at a glance.
 DROP VIEW IF EXISTS v_installs;
 CREATE VIEW v_installs AS
-SELECT i.id, i.customer, i.created_at, i.last_seen, i.version, i.os, i.revoked_at,
+SELECT i.id, i.customer, i.kind, i.created_at, i.last_seen, i.version, i.os, i.revoked_at,
   (i.revoked_at IS NULL) AS active,
   COALESCE(json_extract(i.consent, '$.reports'), 0) AS consent_reports,
   COALESCE(json_extract(i.consent, '$.support_read'), 0) AS consent_support_read,
@@ -173,6 +174,11 @@ def connect(path=None):
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA synchronous=NORMAL")
     c.execute("PRAGMA foreign_keys=OFF")
+    # Schema 1 mirrors had no installs.kind; the next sync fills it in (the overlap re-reads).
+    cols = [r[1] for r in c.execute("PRAGMA table_info(installs)")]
+    if cols and "kind" not in cols:
+        c.execute("ALTER TABLE installs ADD COLUMN kind TEXT NOT NULL DEFAULT 'cliente'")
+        c.execute("DELETE FROM _sync WHERE tbl = 'installs'")
     c.executescript(SCHEMA)
     c.execute("INSERT OR REPLACE INTO _meta (key, value) VALUES ('schema_version', ?)",
               (str(SCHEMA_VERSION),))
