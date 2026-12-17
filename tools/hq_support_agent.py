@@ -93,7 +93,10 @@ def prompt_for(t, inst):
     thread = "\n".join("%s: %s" % ("CLIENTE" if m["who"] == "cliente" else "HQ (antes)",
                                    m["text"]) for m in t.get("messages") or [])
     c = (inst or {}).get("consent") or {}
-    return ("Cliente: %s (instalación %s, Olivaw v%s). Soporte puede ver: %s.\n\n"
+    via = ("Escribió por Telegram, al bot de soporte: responde en texto plano, sin markdown "
+           "(ni asteriscos ni almohadillas), en mensajes cortos.\n"
+           if t.get("channel") == "telegram" else "")
+    return (via + "Cliente: %s (instalación %s, Olivaw v%s). Soporte puede ver: %s.\n\n"
             "Guía de Olivaw para clientes:\n<guia>\n%s\n</guia>\n\n"
             "La consulta (datos del cliente):\n<consulta>\n%s\n</consulta>"
             % (t.get("customer"), t["install_id"], (inst or {}).get("version") or "?",
@@ -175,8 +178,11 @@ def handle(t, installs, dry=False):
                                                  r["note"]))
     if dry:
         return r
-    A.call("POST", "/admin/tickets/reply", {"ticket": t["id"], "text": reply, "status": status})
-    if r["escalate"]:
+    out = A.call("POST", "/admin/tickets/reply", {"ticket": t["id"], "text": reply,
+                                                   "status": status, "note": r["note"]})
+    # HQ tells you itself on the support bot (and your reply there reaches the customer);
+    # your own Olivaw's bot is the fallback when the support bot could not reach you.
+    if r["escalate"] and not (out or {}).get("owner_notified"):
         tell_owner("🛟 Olivaw HQ: una consulta necesita persona.\n%s · %s\n«%s»\nNota: %s\n"
                    "python tools/hq_admin.py ticket %s" % (t.get("customer"), t["install_id"],
                                                          t.get("subject"), r["note"], t["id"]))

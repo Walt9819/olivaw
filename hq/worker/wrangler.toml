@@ -22,6 +22,9 @@ tag = "v1"
 new_sqlite_classes = ["SupportLine"]
 
 # ADMIN_TOKEN is a secret (npx wrangler secret put ADMIN_TOKEN), never a var here.
+# So are the support bot's: TG_BOT_TOKEN, TG_WEBHOOK_SECRET, OWNER_CHAT_ID.
+[vars]
+TG_BOT_USERNAME = "olivaw_support_bot"
 
 [observability]
 enabled = true

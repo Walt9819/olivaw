@@ -187,6 +187,107 @@ check("only known decisions", r.status === 400);
 r = await j(await call(env, "GET", B + "/admin/support/approvals?install=" + id, { headers: ADM }));
 check("HQ sees it", r.events.length === 1 && r.events[0].decision === "aprobada" && r.events[0].ok === 1, r);
 
+// the support bot on Telegram
+const sentTg = [];
+let tgMsgId = 500;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (u, init) => {
+  const s = String(u);
+  if (!s.startsWith("https://api.telegram.org/bot")) return realFetch(u, init);
+  const method = s.split("/").pop();
+  const p = JSON.parse(init.body || "{}");
+  const result = method === "sendMessage" ? { message_id: ++tgMsgId } :
+    method === "getMe" ? { username: "olivaw_support_bot" } : true;
+  sentTg.push({ method, token: s.split("/")[3], ...p, message_id: result.message_id });
+  return new Response(JSON.stringify({ ok: true, result }));
+};
+env.TG_BOT_TOKEN = "123:bot-token-for-tests";
+env.TG_WEBHOOK_SECRET = "hook-secret-for-tests-0123456789";
+env.TG_BOT_USERNAME = "olivaw_support_bot";
+env.OWNER_CHAT_ID = "999";
+const lastTo = (chat) => [...sentTg].reverse().find((m) => m.method === "sendMessage" && String(m.chat_id) === String(chat));
+let upd = 1;
+const tgPost = async (message, secretHdr = env.TG_WEBHOOK_SECRET) => j(await call(env, "POST", B + "/tg/webhook", {
+  headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secretHdr },
+  body: JSON.stringify({ update_id: upd++, message: { message_id: upd, chat: { id: message.chat, type: message.type || "private" },
+    from: { id: message.chat, first_name: message.name || "Ana" }, text: message.text, reply_to_message: message.reply } }) }));
+
+r = await tgPost({ chat: 111, text: "hola" }, "wrong");
+check("the webhook refuses anyone but Telegram", r.status === 403);
+check("and says nothing to anyone", sentTg.length === 0);
+r = await j(await call(env, "POST", B + "/admin/telegram/setup", { headers: ADM, body: "{}" }));
+check("setup sets the webhook with its secret", r.ok && r.bot === "olivaw_support_bot" &&
+      sentTg.some((m) => m.method === "setWebhook" && m.secret_token === env.TG_WEBHOOK_SECRET && m.url.endsWith("/tg/webhook")), r);
+
+r = await tgPost({ chat: 111, text: "¿Cuánto cuesta Olivaw?", name: "Pepe" });
+check("a stranger is answered", r.ok && /Gracias/.test(lastTo(111).text));
+const toOwner = lastTo(999);
+check("and passed on to you", toOwner && /Cuánto cuesta/.test(toOwner.text) && /Pepe/.test(toOwner.text), toOwner);
+check("without making a ticket", env.DB._db.prepare("SELECT count(*) n FROM tickets WHERE channel = 'telegram'").get().n === 0);
+r = await tgPost({ chat: 999, text: "Desde 0, te cuento", reply: { message_id: toOwner.message_id } });
+check("your reply reaches the stranger", /Desde 0/.test(lastTo(111).text) && /Enviado/.test(lastTo(999).text));
+
+r = await signedCall(id, secret, "/v1/support/telegram-link", {});
+check("the console gets a one-time link to the bot", r.ok && /^https:\/\/t\.me\/olivaw_support_bot\?start=[A-Za-z0-9_-]{20,}$/.test(r.link), r);
+const startCode = r.link.split("=")[1];
+r = await tgPost({ chat: 222, text: "/start nonsense" });
+check("a made-up link links nothing", /ya no vale/.test(lastTo(222).text));
+r = await tgPost({ chat: 222, text: "/start " + startCode });
+check("the real one links the chat", /quedó conectado/.test(lastTo(222).text));
+check("keeping only the chat id", JSON.stringify(env.DB._db.prepare("SELECT * FROM tg_links").all()).indexOf("Ana") < 0);
+r = await tgPost({ chat: 333, text: "/start " + startCode });
+check("and only once", /ya no vale/.test(lastTo(333).text));
+
+r = await tgPost({ chat: 222, text: "Mi agente no contesta en WhatsApp" });
+const tgT = env.DB._db.prepare("SELECT * FROM tickets WHERE channel = 'telegram'").all();
+check("a linked chat's message is a ticket for that install", tgT.length === 1 && tgT[0].install_id === id && tgT[0].status === "abierto", tgT);
+check("and the customer hears it was received", /Recibido/.test(lastTo(222).text));
+r = await tgPost({ chat: 222, text: "Desde ayer" });
+check("a follow-up joins the same ticket", env.DB._db.prepare("SELECT count(*) n FROM ticket_messages WHERE ticket_id = ?").get(tgT[0].id).n === 2);
+r = await tgPost({ chat: 222, text: undefined });
+check("a photo or voice note gets a polite word", /solo leo/.test(lastTo(222).text));
+
+r = await j(await call(env, "POST", B + "/admin/tickets/reply", { headers: ADM, body: JSON.stringify({ ticket: tgT[0].id, text: "Ya reconecté WhatsApp, prueba ahora." }) }));
+check("the answer goes back to the chat", r.ok && r.pushed && /reconecté/.test(lastTo(222).text), r);
+const hl = await signedCall(id, secret, "/v1/hello", {});
+check("and not to the console's inbox too", !(hl.ticket_messages || []).some((m) => /reconecté/.test(m.text)), hl.ticket_messages);
+const beforeOwner = sentTg.length;
+r = await j(await call(env, "POST", B + "/admin/tickets/reply", { headers: ADM, body: JSON.stringify({ ticket: tgT[0].id, text: "Lo revisa una persona.", status: "necesita_persona", note: "bug en el puente" }) }));
+const esc = lastTo(999);
+check("an escalation reaches you on the support bot", r.owner_notified && sentTg.length > beforeOwner && /necesita persona/.test(esc.text) && /bug en el puente/.test(esc.text), esc);
+r = await tgPost({ chat: 999, text: "Hola, soy Walt: lo arreglo hoy.", reply: { message_id: esc.message_id } });
+check("replying to it answers the customer, in the ticket", /lo arreglo hoy/.test(lastTo(222).text) &&
+      env.DB._db.prepare("SELECT status FROM tickets WHERE id = ?").get(tgT[0].id).status === "respondido");
+check("the token is only ever in the API url", sentTg.every((m) => m.token === "bot123:bot-token-for-tests"));
+r = await tgPost({ chat: 222, text: "/desconectar" });
+check("the customer can unlink the chat", /ya no está conectado/.test(lastTo(222).text) &&
+      env.DB._db.prepare("SELECT count(*) n FROM tg_links").get().n === 0);
+r = await signedCall(id, secret, "/v1/support/telegram-link", {});
+const code2 = r.link.split("=")[1];
+await tgPost({ chat: 222, text: "/start " + code2 });
+
+// the export, for the local mirror
+r = await j(await call(env, "GET", B + "/admin/export?table=installs", { headers: { Authorization: "Bearer nope" } }));
+check("the export needs the admin token", r.status === 403);
+r = await j(await call(env, "GET", B + "/admin/export?table=installs; DROP TABLE reports", { headers: ADM }));
+check("only known tables", r.status === 400);
+r = await j(await call(env, "GET", B + "/admin/export?table=installs", { headers: ADM }));
+check("installs export without their secrets", r.ok && r.rows.length === 1 && !("secret" in r.rows[0]) &&
+      !JSON.stringify(r.rows).includes(secret), r.rows);
+r = await j(await call(env, "GET", B + "/admin/export?table=tg_links", { headers: ADM }));
+check("nor Telegram chat ids", r.status === 400);
+let all = [], cur = { since: 0, rid: 0 }, pages = 0;
+for (;;) {
+  const p = await j(await call(env, "GET", B + `/admin/export?table=ticket_messages&since=${cur.since}&rid=${cur.rid}&limit=2`, { headers: ADM }));
+  all = all.concat(p.rows); cur = p.next; pages++;
+  if (!p.more || pages > 50) break;
+}
+const nMsgs = env.DB._db.prepare("SELECT count(*) n FROM ticket_messages").get().n;
+check("paging walks every row exactly once", all.length === nMsgs && new Set(all.map((x) => x.id)).size === nMsgs && pages > 1,
+      { got: all.length, nMsgs, pages });
+r = await j(await call(env, "GET", B + `/admin/export?table=ticket_messages&since=${cur.since}&rid=${cur.rid}`, { headers: ADM }));
+check("and from the cursor on, nothing new is nothing", r.rows.length === 0 && !r.more);
+
 // leaving
 r = await signedCall(id, secret, "/v1/leave", { erase: true });
 check("leaving with erase deletes everything sent", r.ok && r.erased);
@@ -200,6 +301,13 @@ check("nor the repairs", env.DB._db.prepare("SELECT count(*) n FROM fix_events")
 check("nor the audit of support calls", env.DB._db.prepare("SELECT count(*) n FROM support_calls").get().n === 0);
 r = await signedCall(id, secret, "/v1/hello", {});
 check("a revoked install is refused", r.status === 403 && r.error === "revoked");
+r = await j(await call(env, "GET", B + "/admin/export?table=erasures", { headers: ADM }));
+check("the erase is exported, so mirrors delete it too", r.rows.length === 1 && r.rows[0].install_id === id, r.rows);
+r = await j(await call(env, "GET", B + "/admin/export?table=installs", { headers: ADM }));
+check("and the revoked install shows its revocation", r.rows[0].revoked_at > 0);
+check("and its Telegram chat is unlinked", env.DB._db.prepare("SELECT count(*) n FROM tg_links").get().n === 0);
+r = await tgPost({ chat: 222, text: "¿sigues ahí?" });
+check("so it is treated as a stranger again", /Gracias/.test(lastTo(222).text));
 
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

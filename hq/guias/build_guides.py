@@ -24,7 +24,7 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, PageBreak, Paragrap
                                 Table, TableStyle)
 
 OUT = os.path.join(os.path.expanduser("~"), "Documents", "Olivaw HQ", "Guias")
-CONTACT = sys.argv[1] if len(sys.argv) > 1 else "tu asesor de Olivaw HQ, por Telegram"
+CONTACT = sys.argv[1] if len(sys.argv) > 1 else "@olivaw_support_bot en Telegram (t.me/olivaw_support_bot)"
 RELEASES = "github.com/Walt9819/olivaw/releases/latest"
 TODAY = date.today().strftime("%d/%m/%Y")
 
@@ -254,7 +254,9 @@ def welcome():
         "hace falta una persona, te escribimos nosotros.",
         "En Olivaw está <b>Olivaw SOS</b>: describe el problema y te ayuda a revisarlo, "
         "aunque Telegram no responda.",
-        "Escríbenos a <b>%s</b>." % CONTACT,
+        "Escríbenos a <b>%s</b>. Para que el soporte pueda revisar tu Olivaw, conecta ese "
+        "chat una vez desde <b>Olivaw HQ → Hablar con soporte por Telegram</b>; desde ahí "
+        "nuestro agente te contesta en el mismo chat, a cualquier hora." % CONTACT,
         "Si hace falta que veamos tu pantalla: en Windows abre <b>Asistencia rápida</b> "
         "(búscala en el menú Inicio), elige <b>Obtener ayuda</b>, escribe el código que te "
         "damos y acepta. Puedes cerrar la sesión cuando quieras.",
@@ -377,12 +379,22 @@ def manual():
             "haya algo que de verdad le ahorre tiempo.")]
 
     s += [P("6. Soporte: consultas y el agente de HQ", "h1"),
-          P("Los clientes preguntan desde su consola (<b>Olivaw HQ → Pedir ayuda</b>). El "
-            "<b>agente de soporte</b> las contesta solo: corre en tu computadora, con tu cuenta "
-            "de Claude, y sólo puede usar la línea de soporte de ESE cliente, para mirar, "
-            "nunca para cambiar. Si necesita una persona, le dice al cliente que lo atenderán, "
-            "marca la consulta <b>necesita_persona</b> y te escribe por Telegram con su nota."),
-          P("Para que atienda 24/7, déjalo corriendo en una terminal de esta computadora:"),
+          P("Los clientes preguntan desde su consola (<b>Olivaw HQ → Pedir ayuda</b>) o en "
+            "Telegram, al bot <b>@olivaw_support_bot</b>. El <b>agente de soporte</b> las "
+            "contesta solo, por el mismo camino: corre en tu computadora, con tu cuenta de "
+            "Claude, y sólo puede usar la línea de soporte de ESE cliente. Si necesita una "
+            "persona, le dice al cliente que lo atenderán, marca la consulta "
+            "<b>necesita_persona</b> y el bot de soporte te escribe con su nota. "
+            "<b>Responde a ese mensaje</b> y tu respuesta le llega al cliente."),
+          P("<b>Conectar el Telegram del cliente:</b> él pulsa <b>Olivaw HQ → Hablar con soporte "
+            "por Telegram</b>, o tú le mandas un enlace (vale 30 minutos, una vez). Quien "
+            "escribe al bot sin estar conectado (un interesado, por ejemplo) te llega a ti; "
+            "contéstale respondiendo al mensaje."),
+          code("python tools/hq_admin.py telegram-link ins_xxxxxxxxxxxxxxxxxxxx\n"
+               "python tools/hq_admin.py telegram-status"),
+          P("El agente arranca solo al iniciar sesión en Windows (archivo <b>Olivaw HQ - agente "
+            "de soporte.vbs</b> en la carpeta Inicio); su registro está en "
+            "<b>Documentos\\Olivaw HQ\\soporte.log</b>. A mano, en una terminal:"),
           code("python tools/hq_support_agent.py"),
           P("Con <b>--once</b> atiende lo pendiente y sale; con <b>--dry-run</b> te muestra lo "
             "que contestaría, sin enviar nada. Para atender tú una consulta:"),

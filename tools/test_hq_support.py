@@ -253,6 +253,10 @@ def e2e(tmp):
         check("the owner answers back", r["ok"], r)
         t = admin("GET", "/admin/tickets?ticket=" + tk)["tickets"][0]
         check("HQ sees the whole thread, reopened", t["status"] == "abierto" and len(t["messages"]) == 3, t)
+        r = S.telegram_link(inst)
+        check("the console gets a one-time link to the support bot",
+              r["ok"] and r["link"].startswith("https://t.me/olivaw_support_bot?start="), r)
+        check("no link before enrolling", not S.telegram_link(os.path.join(tmp, "nope"))["ok"])
         check("leaving with erase takes the tickets too", H.leave(inst, erase=True)["erased"] and
               admin("GET", "/admin/tickets?ticket=" + tk)["tickets"] == [])
     finally:

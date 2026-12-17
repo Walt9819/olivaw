@@ -1262,6 +1262,8 @@ class Handler(BaseHTTPRequestHandler):
             return hq_support.undo(INSTALL_DIR, body.get("id") or "")
         if route == "hq/support/ask":
             return hq_support.ask(INSTALL_DIR, body.get("text") or "")
+        if route == "hq/support/telegram":
+            return hq_support.telegram_link(INSTALL_DIR)
         if route == "hq/support/reply":
             return hq_support.reply(INSTALL_DIR, body.get("ticket") or "", body.get("text") or "")
         if route == "hq/recommendation/answer":

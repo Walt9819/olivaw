@@ -563,6 +563,19 @@ def ask(install_dir, text):
             "detail": "Enviado. Te avisamos por Telegram cuando haya respuesta."}
 
 
+def telegram_link(install_dir):
+    """A one-time link (30 minutes) that connects the owner's Telegram chat with the support
+    bot, so they can ask for help there. HQ keeps only the chat id."""
+    if not hq.enrolled(install_dir):
+        return {"ok": False, "detail": "Primero conecta esta computadora con Olivaw HQ."}
+    st, data = hq._signed(install_dir, "/v1/support/telegram-link", {})
+    if st != 200 or not data.get("ok") or not str(data.get("link", "")).startswith("https://t.me/"):
+        return {"ok": False, "detail": hq._say(data, st)}
+    return {"ok": True, "link": data["link"],
+            "detail": "Abre el enlace en Telegram y toca Iniciar. Vale %s minutos."
+                      % data.get("expires_in_minutes", 30)}
+
+
 def reply(install_dir, ticket, text):
     text = (text or "").strip()
     if not text:

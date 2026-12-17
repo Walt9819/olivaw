@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olivaw HQ</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f6f4; --surface: #ffffff; --surface-2: #f9f9f8; --ink: #191919; --ink-2: #666666;
+  --ink-3: #8a8a8a; --line: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,.10);
+  --accent: #257de0; --accent-ink: #1b64be; --accent-soft: #e8f1fc;
+  --series-1: #257de0; --series-1-soft: #cce3fd;
+  --good: #0aac23; --good-ink: #006c10; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --good-bg: #e6f6e9; --warning-bg: #fff5dc; --serious-bg: #fdeee6; --critical-bg: #fbe8e8;
+  --shadow: 0 1px 2px rgba(0,0,0,.04), 0 2px 8px rgba(0,0,0,.04);
+  --radius: 12px;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --surface-2: #202020; --ink: #efefef; --ink-2: #9c9c9c;
+    --ink-3: #7a7a7a; --line: #303030; --axis: #474747; --ring: rgba(255,255,255,.10);
+    --accent: #338ced; --accent-ink: #84b9f3; --accent-soft: #14253a;
+    --series-1: #338ced; --series-1-soft: #1757ac;
+    --good-ink: #53c556; --good-bg: #13291a; --warning-bg: #2e2610; --serious-bg: #2f1d14; --critical-bg: #321617;
+    --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --surface-2: #202020; --ink: #efefef; --ink-2: #9c9c9c;
+  --ink-3: #7a7a7a; --line: #303030; --axis: #474747; --ring: rgba(255,255,255,.10);
+  --accent: #338ced; --accent-ink: #84b9f3; --accent-soft: #14253a;
+  --series-1: #338ced; --series-1-soft: #1757ac;
+  --good-ink: #53c556; --good-bg: #13291a; --warning-bg: #2e2610; --serious-bg: #2f1d14; --critical-bg: #321617;
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent-ink); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input, select, textarea { font: inherit; color: inherit; }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.small { font-size: 12.5px; }
+
+/* frame */
+header.top { position: sticky; top: 0; z-index: 10; background: var(--surface); border-bottom: 1px solid var(--line); }
+.top-in { max-width: 1240px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.brand { font-weight: 650; font-size: 16px; letter-spacing: -.01em; display: flex; align-items: center; gap: 8px; }
+.brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+nav.tabs { display: flex; gap: 2px; flex-wrap: wrap; }
+nav.tabs a { padding: 6px 12px; border-radius: 8px; color: var(--ink-2); font-weight: 500; }
+nav.tabs a:hover { background: var(--surface-2); text-decoration: none; color: var(--ink); }
+nav.tabs a.on { background: var(--accent-soft); color: var(--accent-ink); }
+.sync { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+main { max-width: 1240px; margin: 0 auto; padding: 20px 20px 60px; }
+h1 { font-size: 22px; margin: 4px 0 4px; letter-spacing: -.015em; }
+h2 { font-size: 15px; margin: 28px 0 10px; }
+h3 { font-size: 13.5px; margin: 0 0 8px; color: var(--ink-2); font-weight: 600; }
+.sub { color: var(--ink-2); margin: 0 0 16px; }
+
+/* pieces */
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; }
+.grid { display: grid; gap: 12px; }
+.grid > * { min-width: 0; }
+.kpis { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+.two { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+.three { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); }
+body { overflow-x: hidden; }
+.kpi .lab { color: var(--ink-2); font-size: 12.5px; }
+.kpi .val { font-size: 28px; font-weight: 650; letter-spacing: -.02em; margin: 2px 0; }
+.kpi .foot { font-size: 12px; color: var(--ink-2); }
+.btn { border: 1px solid var(--ring); background: var(--surface); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 500; }
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.sm { padding: 3px 9px; font-size: 12.5px; }
+.btn:disabled { opacity: .55; cursor: default; }
+input[type=text], input[type=number], input[type=search], select, textarea {
+  background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; padding: 7px 10px; width: 100%; }
+textarea { resize: vertical; min-height: 70px; }
+input:focus, select:focus, textarea:focus, .btn:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+label.f { display: block; margin-bottom: 10px; }
+label.f > span { display: block; font-size: 12.5px; color: var(--ink-2); margin-bottom: 4px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; min-width: 160px; }
+.pill { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 1px 9px; font-size: 12px; font-weight: 500; background: var(--surface-2); border: 1px solid var(--ring); color: var(--ink-2); white-space: nowrap; }
+.pill.on { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
+.st { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; border-radius: 999px; padding: 1px 9px 1px 7px; white-space: nowrap; }
+.st::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.st.good { background: var(--good-bg); color: var(--good-ink); }
+.st.warning { background: var(--warning-bg); color: var(--ink); } .st.warning::before { background: var(--warning); }
+.st.serious { background: var(--serious-bg); color: var(--ink); } .st.serious::before { background: var(--serious); }
+.st.critical { background: var(--critical-bg); color: var(--critical); }
+.st.neutral { background: var(--surface-2); color: var(--ink-2); }
+table.t { width: 100%; border-collapse: collapse; }
+table.t th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.t td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.t tr.click { cursor: pointer; }
+table.t tr.click:hover td { background: var(--surface-2); }
+table.t td.r, table.t th.r { text-align: right; }
+.tablewrap { overflow-x: auto; }
+.empty { color: var(--ink-2); padding: 18px; text-align: center; }
+.list > * + * { border-top: 1px solid var(--line); }
+.item { padding: 10px 0; display: flex; gap: 10px; align-items: flex-start; }
+.item .grow { min-width: 0; }
+details summary { cursor: pointer; }
+details.raw summary { color: var(--ink-2); font-size: 12.5px; margin-top: 10px; }
+pre.json { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; max-height: 480px; font: 12px/1.5 var(--mono); }
+.thread .msg { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); max-width: 760px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread .msg.hq { background: var(--accent-soft); margin-left: 40px; }
+.thread .who { font-size: 12px; color: var(--ink-2); margin-bottom: 2px; }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 9px 16px; border-radius: 10px; font-weight: 500; z-index: 50; max-width: 90vw; }
+.code-big { font: 600 28px var(--mono); letter-spacing: .08em; }
+.subtabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 18px 0 16px; flex-wrap: wrap; }
+.subtabs button { border: 0; background: none; padding: 8px 12px; cursor: pointer; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.subtabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* charts */
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .grid-l { stroke: var(--line); stroke-width: 1; }
+.chart .base { stroke: var(--axis); stroke-width: 1; }
+.chart .tick { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .bar { fill: var(--series-1); }
+.chart .hit { fill: transparent; cursor: default; }
+.chart .hit:hover + .bar, .chart .hit:focus + .bar { fill: var(--accent-ink); }
+.chart .hit:focus { outline: none; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--ring); box-shadow: 0 4px 16px rgba(0,0,0,.12); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; white-space: nowrap; z-index: 5; }
+.tip b { font-size: 14px; }
+.hbars .hb { display: grid; grid-template-columns: 110px 1fr 64px; gap: 10px; align-items: center; margin: 5px 0; font-size: 13px; }
+.hbars .track { height: 10px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.hbars .fill { height: 100%; background: var(--series-1); border-radius: 0 4px 4px 0; }
+.hbars .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+@media (max-width: 640px) {
+  .top-in, main { padding-left: 16px; padding-right: 16px; }
+  .sync { margin-left: 0; width: 100%; }
+  .hbars .hb { grid-template-columns: 90px 1fr 54px; }
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="top-in">
+  <div class="brand"><span class="dot"></span>Olivaw HQ</div>
+  <nav class="tabs" id="nav">
+    <a href="#/resumen" data-r="resumen">Resumen</a>
+    <a href="#/clientes" data-r="clientes">Clientes</a>
+    <a href="#/consultas" data-r="consultas">Consultas</a>
+    <a href="#/codigos" data-r="codigos">Códigos</a>
+    <a href="#/datos" data-r="datos">Datos</a>
+  </nav>
+  <div class="sync"><span id="syncTxt">…</span><button class="btn sm" id="syncBtn">Actualizar</button></div>
+</div></header>
+<main id="main"><div class="empty">Cargando…</div></main>
+
+<script>
+"use strict";
+const KEY = "__PANEL_KEY__";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nf = new Intl.NumberFormat("es-MX");
+const fmt = (n) => n == null ? "—" : nf.format(n);
+const big = (n) => n == null ? "—" : n >= 1e9 ? (n / 1e9).toFixed(1) + " mil M" : n >= 1e6 ? (n / 1e6).toFixed(1) + " M" : n >= 1e4 ? Math.round(n / 1e3) + " mil" : nf.format(n);
+const when = (t) => t ? new Date(t * 1000).toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" }) : "—";
+const day = (t) => t ? new Date(t * 1000).toLocaleDateString("es-MX", { dateStyle: "medium" }) : "—";
+function ago(t) {
+  if (!t) return "nunca";
+  const s = Date.now() / 1000 - t;
+  if (s < 90) return "hace un momento";
+  if (s < 3600) return "hace " + Math.round(s / 60) + " min";
+  if (s < 86400) return "hace " + Math.round(s / 3600) + " h";
+  return "hace " + Math.round(s / 86400) + " días";
+}
+const CHANNEL = { telegram: "Telegram", whatsapp: "WhatsApp", cron: "Rutinas", subagent: "Subagentes", api_server: "API", cli: "Terminal", desktop: "Escritorio", phone: "Teléfono", webhook: "Webhook", email: "Correo" };
+const DAYPART = ["madrugada", "mañana", "tarde", "noche"];
+const STATUS = { abierto: ["warning", "Abierta"], respondido: ["good", "Respondida"], necesita_persona: ["critical", "Necesita persona"], cerrado: ["neutral", "Cerrada"] };
+const ANSWER = { interesa: ["good", "Le interesa"], hecha: ["good", "Ya lo hace"], no: ["neutral", "No, gracias"] };
+const READS = [["estado", "Estado"], ["diagnostico", "Diagnóstico completo"], ["registros", "Registros"], ["ajustes", "Ajustes"], ["canal", "Canal de Telegram"], ["limites", "Límites"]];
+const st = (cls, txt) => `<span class="st ${cls}">${esc(txt)}</span>`;
+const tStatus = (s) => st(...(STATUS[s] || ["neutral", s]));
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: { "X-Panel-Key": KEY } } :
+    { method: "POST", headers: { "X-Panel-Key": KEY, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  try { return await r.json(); } catch (_) { return { ok: false, error: "HTTP " + r.status }; }
+}
+let toastT;
+function toast(msg) {
+  let t = $(".toast"); if (!t) { t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.style.display = "block"; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = "none", 3500);
+}
+async function busy(btn, fn) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = "…";
+  try { return await fn(); } finally { btn.disabled = false; btn.textContent = label; }
+}
+
+/* ── charts ─────────────────────────────────────────────────────────────── */
+function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
+// Single series, so no legend: the title names it. Hover/focus a column for its values;
+// "Ver datos" opens the same numbers as a table.
+function barChart(el, data, { title, valueLabel, extra } = {}) {
+  if (!data.length) { el.innerHTML = `<div class="empty">Todavía no hay informes.</div>`; return; }
+  // Drawn at the container's real pixel width, so text stays 11px at any size.
+  const W = Math.max(280, Math.round(el.clientWidth || 600)), H = 220, L = 52, R = 8, T = 10, B = 28;
+  if (!el._ro && window.ResizeObserver) {
+    let lastW = W;
+    el._ro = new ResizeObserver(() => { const w = Math.round(el.clientWidth); if (Math.abs(w - lastW) > 24) { lastW = w; barChart(el, data, { title, valueLabel, extra }); } });
+    el._ro.observe(el);
+  }
+  const max = niceMax(Math.max(...data.map((d) => d.value || 0)));
+  const iw = W - L - R, ih = H - T - B, step = iw / data.length, bw = Math.max(6, Math.min(44, step * 0.62));
+  const y = (v) => T + ih - (v / max) * ih;
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title || "")}">`;
+  for (let i = 0; i <= 4; i++) {
+    const v = (max / 4) * i, yy = y(v);
+    s += i ? `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/>` : "";
+    s += `<text class="tick" x="${L - 8}" y="${yy + 4}" text-anchor="end">${esc(big(v))}</text>`;
+  }
+  const every = Math.ceil(data.length / 8);
+  data.forEach((d, i) => {
+    const cx = L + step * i + step / 2, v = d.value || 0, top = y(v), h = T + ih - top;
+    const r = Math.min(4, bw / 2, h);
+    const path = h <= 0 ? "" : `M${cx - bw / 2},${T + ih} V${top + r} Q${cx - bw / 2},${top} ${cx - bw / 2 + r},${top} H${cx + bw / 2 - r} Q${cx + bw / 2},${top} ${cx + bw / 2},${top + r} V${T + ih} Z`;
+    s += `<rect class="hit" data-i="${i}" tabindex="0" x="${cx - step / 2}" y="${T}" width="${step}" height="${ih}"/>`;
+    s += `<path class="bar" d="${path}"/>`;
+    if (i % every === 0 || i === data.length - 1) s += `<text class="tick" x="${cx}" y="${H - 8}" text-anchor="middle">${esc(d.label)}</text>`;
+  });
+  s += `<line class="base" x1="${L}" x2="${W - R}" y1="${T + ih}" y2="${T + ih}"/></svg>`;
+  const rows = data.map((d) => `<tr><td>${esc(d.label)}</td><td class="r num">${fmt(d.value)}</td>${extra ? extra.map((e) => `<td class="r num">${fmt(d[e[0]])}</td>`).join("") : ""}</tr>`).join("");
+  el.innerHTML = `<div class="chart">${s}<div class="tip" style="display:none"></div></div>
+    <details class="raw"><summary>Ver datos</summary><div class="tablewrap"><table class="t"><thead><tr><th>Semana</th><th class="r">${esc(valueLabel)}</th>${extra ? extra.map((e) => `<th class="r">${esc(e[1])}</th>`).join("") : ""}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  const box = $(".chart", el), tip = $(".tip", el);
+  const show = (e) => {
+    const d = data[+e.target.dataset.i]; if (!d) return;
+    tip.replaceChildren();
+    const b = document.createElement("b"); b.textContent = fmt(d.value); tip.appendChild(b);
+    tip.appendChild(document.createTextNode(" " + valueLabel));
+    const l = document.createElement("div"); l.className = "muted"; l.textContent = d.label + (d.sub ? " · " + d.sub : ""); tip.appendChild(l);
+    (extra || []).forEach((x) => { const r = document.createElement("div"); r.textContent = x[1] + ": " + fmt(d[x[0]]); tip.appendChild(r); });
+    tip.style.display = "block";
+    const bb = box.getBoundingClientRect(), rb = e.target.getBoundingClientRect();
+    let left = rb.left - bb.left + rb.width / 2 - tip.offsetWidth / 2;
+    left = Math.max(0, Math.min(left, bb.width - tip.offsetWidth));
+    tip.style.left = left + "px"; tip.style.top = "-6px";
+  };
+  $$(".hit", el).forEach((h) => { h.addEventListener("pointerenter", show); h.addEventListener("focus", show); h.addEventListener("pointerleave", () => tip.style.display = "none"); h.addEventListener("blur", () => tip.style.display = "none"); });
+}
+function hbars(items, unit) {
+  if (!items.length) return `<div class="muted small">Sin datos.</div>`;
+  const max = Math.max(...items.map((x) => x.value || 0), 1);
+  return `<div class="hbars">` + items.map((x) => `<div class="hb"><span>${esc(x.label)}</span><div class="track"><div class="fill" style="width:${((x.value || 0) / max * 100).toFixed(1)}%"></div></div><span class="v">${fmt(x.value)}${unit || ""}</span></div>`).join("") + `</div>`;
+}
+
+/* ── top bar: the mirror's state ───────────────────────────────────────── */
+let store = null;
+function paintSync() {
+  if (!store) return;
+  const t = $("#syncTxt");
+  t.innerHTML = store.last_error ? st("serious", "Sin conexión con HQ") + ` <span title="${esc(store.last_error)}">mostrando la copia de ${esc(ago(store.last_sync))}</span>`
+    : store.last_sync ? `Al día · ${esc(ago(store.last_sync))}` : "Sin sincronizar todavía";
+}
+async function refreshStore() { const r = await api("/api/store"); if (r && r.ok !== false) { store = r; paintSync(); } }
+$("#syncBtn").onclick = (e) => busy(e.target, async () => {
+  const r = await api("/api/sync", {});
+  toast(r.ok ? "Actualizado." : "No pude actualizar: " + (r.error || ""));
+  await refreshStore(); route();
+});
+
+/* ── views ─────────────────────────────────────────────────────────────── */
+const main = $("#main");
+
+async function viewResumen() {
+  const d = await api("/api/overview");
+  if (!d.ok) return main.innerHTML = `<div class="card empty">${esc(d.error || "Error")}</div>`;
+  store = d.store; paintSync();
+  const k = d.kpi;
+  const delta = k.messages_prev ? Math.round((k.messages_last - k.messages_prev) / k.messages_prev * 100) : null;
+  main.innerHTML = `
+    <h1>Resumen</h1><p class="sub">${k.period ? "Última semana con informes: <b>" + esc(k.period) + "</b>." : "Aún no llega ningún informe semanal."}</p>
+    <div class="grid kpis">
+      <div class="card kpi"><div class="lab">Clientes conectados</div><div class="val">${fmt(k.customers)}</div><div class="foot">${k.revoked ? fmt(k.revoked) + " desconectados" : "&nbsp;"}</div></div>
+      <div class="card kpi"><div class="lab">Informes de la semana</div><div class="val">${fmt(k.reports_last)}<span class="muted" style="font-size:16px"> / ${fmt(k.reporting)}</span></div><div class="foot">de los que tienen el informe encendido</div></div>
+      <div class="card kpi"><div class="lab">Mensajes en la semana</div><div class="val">${big(k.messages_last)}</div><div class="foot">${delta == null ? "&nbsp;" : (delta >= 0 ? "▲ " : "▼ ") + Math.abs(delta) + "% contra " + esc(k.prev_period)}</div></div>
+      <div class="card kpi"><div class="lab">Consultas abiertas</div><div class="val">${fmt(k.tickets_open + k.tickets_person)}</div><div class="foot">${k.tickets_person ? st("critical", fmt(k.tickets_person) + " necesitan persona") : "ninguna necesita persona"}</div></div>
+      <div class="card kpi"><div class="lab">Recomendaciones sin respuesta</div><div class="val">${fmt(k.recs_unanswered)}</div><div class="foot">&nbsp;</div></div>
+    </div>
+    <div class="grid two" style="margin-top:12px">
+      <div class="card"><h3>Mensajes por semana, todos los clientes</h3><div id="wk"></div></div>
+      <div class="card"><h3>Requiere atención</h3><div class="list" id="att"></div></div>
+    </div>
+    <h2>Clientes</h2><div class="card" style="padding:4px 6px"><div class="tablewrap" id="cl"></div></div>`;
+  barChart($("#wk"), d.weekly.map((w) => ({ label: w.period.replace(/^\d{4}-/, ""), sub: w.period, value: w.messages, customers: w.customers, sessions: w.sessions })),
+    { title: "Mensajes por semana", valueLabel: "mensajes", extra: [["customers", "Clientes"], ["sessions", "Conversaciones"]] });
+  $("#att").innerHTML = d.attention.length ? d.attention.map((a) => `<div class="item">${st(a.level, a.kind === "persona" ? "Persona" : a.kind === "silencio" ? "Sin conexión" : a.kind === "rutinas" ? "Rutinas" : "Límite")}
+      <div class="grow"><a href="#/cliente/${esc(a.install)}${a.ticket ? "/consultas" : ""}"><b>${esc(a.customer || a.install)}</b></a><div class="small">${esc(a.text)}</div></div></div>`).join("")
+    : `<div class="empty">Todo en orden.</div>`;
+  $("#cl").innerHTML = clientTable(d.installs.filter((i) => i.active));
+  bindRows();
+}
+
+function clientTable(list) {
+  if (!list.length) return `<div class="empty">Aún no hay clientes. Crea un código en <a href="#/codigos">Códigos</a>.</div>`;
+  return `<table class="t"><thead><tr><th>Cliente</th><th>Estado</th><th>Versión</th><th>Última conexión</th><th>Último informe</th><th class="r">Mensajes (semana)</th><th>Giro</th><th class="r">Consultas</th><th>Permisos</th></tr></thead><tbody>` +
+    list.map((i) => {
+      const d = i.messages_prev ? Math.round((i.messages_last - i.messages_prev) / i.messages_prev * 100) : null;
+      const silent = i.active && i.last_seen && Date.now() / 1000 - i.last_seen > 3 * 86400;
+      return `<tr class="click" data-go="#/cliente/${esc(i.id)}" tabindex="0"><td><b>${esc(i.customer)}</b><div class="mono muted">${esc(i.id)}</div></td>
+        <td>${!i.active ? st("neutral", "Desconectado") : silent ? st("serious", "Sin conexión") : st("good", "Activo")}</td>
+        <td class="mono">${esc(i.version || "—")}</td><td title="${esc(when(i.last_seen))}">${esc(ago(i.last_seen))}</td>
+        <td>${esc(i.last_period || "—")}</td>
+        <td class="r num">${fmt(i.messages_last)}${d == null ? "" : `<div class="small muted">${d >= 0 ? "▲" : "▼"} ${Math.abs(d)}%</div>`}</td>
+        <td>${esc(i.industry || "—")}</td>
+        <td class="r">${i.tickets_person ? st("critical", i.tickets_person) : ""} ${i.tickets_open ? st("warning", i.tickets_open) : i.tickets_person ? "" : '<span class="muted">0</span>'}</td>
+        <td><div class="chips">${i.consent_reports ? '<span class="pill on">Informe</span>' : ""}${i.consent_support_read ? '<span class="pill on">Ver</span>' : ""}${i.consent_support_fix ? '<span class="pill on">Arreglar</span>' : ""}${!i.consent_reports && !i.consent_support_read ? '<span class="muted small">ninguno</span>' : ""}</div></td></tr>`;
+    }).join("") + `</tbody></table>`;
+}
+function bindRows() {
+  $$("tr[data-go]").forEach((r) => { r.onclick = () => location.hash = r.dataset.go; r.onkeydown = (e) => { if (e.key === "Enter") location.hash = r.dataset.go; }; });
+}
+
+async function viewClientes() {
+  const d = await api("/api/overview");
+  if (!d.ok) return main.innerHTML = `<div class="card empty">${esc(d.error || "Error")}</div>`;
+  main.innerHTML = `<h1>Clientes</h1><p class="sub">${fmt(d.kpi.customers)} conectados${d.kpi.revoked ? ", " + fmt(d.kpi.revoked) + " desconectados" : ""}. Haz clic en uno para ver sus informes, consultas y soporte.</p>
+    <div class="row" style="margin-bottom:12px"><input type="search" id="q" class="grow" placeholder="Buscar por nombre, id o giro…"><label class="row small muted"><input type="checkbox" id="showOff"> mostrar desconectados</label></div>
+    <div class="card" style="padding:4px 6px"><div class="tablewrap" id="cl"></div></div>`;
+  const paint = () => {
+    const q = $("#q").value.trim().toLowerCase(), off = $("#showOff").checked;
+    $("#cl").innerHTML = clientTable(d.installs.filter((i) => (off || i.active) && (!q || [i.customer, i.id, i.industry].join(" ").toLowerCase().includes(q))));
+    bindRows();
+  };
+  $("#q").oninput = paint; $("#showOff").onchange = paint; paint();
+}
+
+/* one customer */
+let cur = { id: null, data: null, tab: "informes", week: null };
+async function viewCliente(id, tab) {
+  const d = await api("/api/install?id=" + encodeURIComponent(id));
+  if (!d.ok) return main.innerHTML = `<div class="card empty">${esc(d.error)}</div>`;
+  if (cur.id !== id) cur.week = null;
+  cur = { ...cur, id, data: d, tab: tab || cur.tab || "informes" };
+  const i = d.install, c = i.consent || {};
+  main.innerHTML = `<div class="small"><a href="#/clientes">← Clientes</a></div>
+    <div class="row" style="justify-content:space-between;align-items:flex-start;margin-top:6px">
+      <div><h1>${esc(i.customer)}</h1>
+        <div class="row small muted"><span class="mono">${esc(i.id)}</span>·<span>Olivaw ${esc(i.version || "?")} en ${esc(i.os || "?")}</span>·<span>conectado desde ${esc(day(i.created_at))}</span>·<span title="${esc(when(i.last_seen))}">visto ${esc(ago(i.last_seen))}</span></div>
+        <div class="chips" style="margin-top:8px">${i.revoked_at ? st("neutral", "Desconectado el " + day(i.revoked_at)) : ""}
+          <span class="pill ${c.reports ? "on" : ""}">Informe semanal: ${c.reports ? "sí" : "no"}</span>
+          <span class="pill ${c.support_read ? "on" : ""}">Soporte puede ver: ${c.support_read ? "sí" : "no"}</span>
+          <span class="pill ${c.support_fix ? "on" : ""}">Puede arreglar: ${c.support_fix ? "sí" : "no"}</span>
+          ${c.support_fix && (c.preapproved || []).length ? `<span class="pill" title="${esc((c.preapproved || []).join(", "))}">${(c.preapproved || []).length} pre-aprobadas</span>` : ""}</div>
+      </div>
+      <div class="card" style="min-width:260px;padding:12px"><div class="small" id="live">Consultando su línea…</div>
+        <div class="row" style="margin-top:8px"><button class="btn sm" id="tgBtn">Enlace de Telegram</button></div><div id="tgOut" class="small" style="margin-top:6px"></div></div>
+    </div>
+    <div class="subtabs" id="sub">${[["informes", "Informes (" + d.reports.length + ")"], ["recomendaciones", "Recomendaciones (" + d.recommendations.length + ")"], ["consultas", "Consultas (" + d.tickets.length + ")"], ["soporte", "Soporte"], ["historial", "Historial"]].map(([k, l]) => `<button data-t="${k}" class="${cur.tab === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
+    <div id="pane"></div>`;
+  $$("#sub button").forEach((b) => b.onclick = () => { history.replaceState(null, "", "#/cliente/" + id + "/" + b.dataset.t); cur.tab = b.dataset.t; paintTab(); $$("#sub button").forEach((x) => x.classList.toggle("on", x === b)); });
+  $("#tgBtn").onclick = (e) => busy(e.target, async () => {
+    const r = await api("/api/tglink", { install: id });
+    $("#tgOut").innerHTML = r.ok ? `Envíale este enlace (vale ${esc(r.expires_in_minutes)} min, una vez):<div class="mono" style="word-break:break-all;margin-top:4px">${esc(r.link)}</div><button class="btn sm" style="margin-top:6px" id="cpy">Copiar</button>` : st("serious", r.error || "No se pudo");
+    if (r.ok) $("#cpy").onclick = () => navigator.clipboard.writeText(r.link).then(() => toast("Copiado."));
+  });
+  paintTab();
+  api("/api/live", { install: id }).then((r) => {
+    const el = $("#live"); if (!el) return;
+    if (!r || r.ok === false && !("connected" in r)) { el.innerHTML = st("neutral", "No pude consultar la línea") + `<div class="muted">${esc((r || {}).error || "")}</div>`; return; }
+    el.innerHTML = (r.connected ? st("good", "Línea de soporte conectada") + `<div class="muted">desde ${esc(when(r.since))}</div>` : st("neutral", "Línea de soporte desconectada") + `<div class="muted">${c.support_read ? "Su computadora está apagada o sin internet." : "Tiene apagado «Soporte puede ver»."}</div>`) +
+      `<div style="margin-top:6px">${r.telegram_linked ? st("good", "Telegram de soporte conectado") : st("neutral", "Sin Telegram de soporte")}</div>`;
+  });
+}
+
+function paintTab() {
+  const p = $("#pane"), d = cur.data;
+  ({ informes: tabInformes, recomendaciones: tabRecs, consultas: tabConsultas, soporte: tabSoporte, historial: tabHistorial }[cur.tab] || tabInformes)(p, d);
+}
+
+function tabInformes(p, d) {
+  if (!d.reports.length) { p.innerHTML = `<div class="card empty">${d.install.consent && d.install.consent.reports ? "Aún no llega su primer informe: se envía el lunes después de las 9:00, con la semana anterior." : "Este cliente no tiene encendido el informe semanal."}</div>`; return; }
+  const weeks = d.reports.map((r) => r.period);
+  if (!cur.week || !weeks.includes(cur.week)) cur.week = weeks[0];
+  const r = d.reports.find((x) => x.period === cur.week), b = r.body || {}, t = b.totals || {}, ins = b.insights || {};
+  const ch = Object.entries(b.by_channel || {}).map(([k, v]) => ({ label: CHANNEL[k] || k, value: v.messages })).sort((a, z) => z.value - a.value);
+  const dp = DAYPART.filter((k) => (b.by_daypart || {})[k] != null).map((k) => ({ label: k[0].toUpperCase() + k.slice(1), value: b.by_daypart[k] }));
+  const rt = b.routines || {}, lim = b.limits || {}, tr = b.trouble || {};
+  const kv = (l, v, f) => `<div class="card kpi"><div class="lab">${esc(l)}</div><div class="val" style="font-size:22px">${v}</div>${f ? `<div class="foot">${f}</div>` : ""}</div>`;
+  p.innerHTML = `
+    <div class="card"><h3>Mensajes por semana</h3><div id="iwk"></div></div>
+    <div class="row" style="margin:20px 0 10px"><h2 style="margin:0">Semana</h2><select id="wsel" style="width:auto">${weeks.map((w) => `<option ${w === cur.week ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>
+      <span class="muted small">${esc(b.from || "")} a ${esc(b.to || "")} · recibido ${esc(when(r.received_at))}</span></div>
+    <div class="grid kpis">${kv("Conversaciones", fmt(t.sessions))}${kv("Mensajes", fmt(t.messages))}${kv("Herramientas usadas", fmt(t.tool_calls))}${kv("Días activos", fmt(t.active_days) + '<span class="muted" style="font-size:14px"> / 7</span>')}${kv("Agentes activos", fmt(t.active_agents) + `<span class="muted" style="font-size:14px"> / ${fmt(t.agents)}</span>`)}${kv("Tokens", big(t.tokens_in), "entrada · " + big(t.tokens_out) + " salida")}</div>
+    <div class="grid three" style="margin-top:12px">
+      <div class="card"><h3>Canales (mensajes)</h3>${hbars(ch)}</div>
+      <div class="card"><h3>Momento del día (conversaciones)</h3>${hbars(dp)}</div>
+      <div class="card"><h3>Salud</h3>
+        <div class="list">
+          <div class="item"><div class="grow">Rutinas programadas</div><div>${fmt(rt.runs)} corridas ${rt.failed ? st("warning", fmt(rt.failed) + " fallaron") : rt.runs ? st("good", "todas bien") : ""}</div></div>
+          <div class="item"><div class="grow">Límites de uso</div><div>${Object.keys(lim).length ? Object.entries(lim).map(([k, v]) => st("warning", v + "× límite " + k)).join(" ") : st("good", "ninguno")}</div></div>
+          <div class="item"><div class="grow">Errores</div><div>${tr.errors ? st("serious", fmt(tr.errors)) : st("good", "0")} <span class="muted small">${fmt(tr.warnings)} avisos</span></div></div>
+          <div class="item"><div class="grow">Funciones</div><div class="chips">${Object.entries(b.features || {}).map(([k, v]) => `<span class="pill">${esc(k.replace(/_/g, " "))}: ${esc(v)}</span>`).join("") || '<span class="muted small">—</span>'}</div></div>
+        </div></div>
+    </div>
+    <h2>A qué se dedicó <span class="muted small" style="font-weight:400">— escrito por su propio agente, en su computadora, sin datos personales</span></h2>
+    ${insightsCard(ins)}
+    <h2>Agentes</h2><div class="card" style="padding:4px 6px"><div class="tablewrap">${agentsTable(b.agents || [])}</div></div>
+    <details class="raw"><summary>Ver el informe tal como llegó (JSON)</summary><pre class="json">${esc(JSON.stringify(b, null, 1))}</pre></details>`;
+  barChart($("#iwk"), [...d.reports].reverse().map((x) => ({ label: x.period.replace(/^\d{4}-/, ""), sub: x.period, value: (x.body.totals || {}).messages, sessions: (x.body.totals || {}).sessions, days: (x.body.totals || {}).active_days })),
+    { title: "Mensajes por semana", valueLabel: "mensajes", extra: [["sessions", "Conversaciones"], ["days", "Días activos"]] });
+  $("#wsel").onchange = (e) => { cur.week = e.target.value; tabInformes(p, d); };
+}
+function insightsCard(i) {
+  if (!i || !Object.keys(i).length) return `<div class="card empty">Sin resumen esta semana.</div>`;
+  if (i.error || i.pendiente) return `<div class="card empty">Sin resumen: ${esc(i.error || "pendiente")}</div>`;
+  const list = (a) => (a || []).map((x) => `<li>${esc(x)}</li>`).join("");
+  return `<div class="grid two">
+    <div class="card">${i.summary ? `<p style="margin-top:0;font-size:15px">${esc(i.summary)}</p>` : ""}
+      <div class="list"><div class="item"><div style="width:110px" class="muted">Giro</div><div class="grow"><b>${esc(i.industry || "—")}</b></div></div>
+      ${(i.agent_roles || []).length ? `<div class="item"><div style="width:110px" class="muted">Agentes</div><div class="grow">${(i.agent_roles || []).map((a) => esc(typeof a === "string" ? a : (a.ref ? a.ref + ": " : "") + (a.role || ""))).join("<br>")}</div></div>` : ""}
+      <div class="item"><div style="width:110px" class="muted">Temas</div><div class="grow chips">${(i.topics || []).map((x) => `<span class="pill">${esc(x)}</span>`).join("") || "—"}</div></div></div>
+      ${(i.opportunities || []).length ? `<h3 style="margin-top:14px">Oportunidades</h3><ul style="margin:0;padding-left:18px">${list(i.opportunities)}</ul>` : ""}
+      ${(i.friction || []).length ? `<h3 style="margin-top:14px">Fricción</h3><ul style="margin:0;padding-left:18px">${list(i.friction)}</ul>` : ""}
+    </div>
+    <div class="card"><h3>Tipo de trabajo (% del uso)</h3>${hbars((i.work || []).map((w) => ({ label: w.category, value: w.share })), "%")}
+      <h3 style="margin-top:16px">Habilidades usadas</h3>${hbars((i.skills_used || []).slice(0, 12).map((u) => ({ label: u.name || "propia: " + (u.category || "?"), value: u.uses })))}
+      ${(i.skills_created || []).length ? `<h3 style="margin-top:16px">Habilidades que creó</h3><div class="list">${i.skills_created.map((s) => `<div class="item"><span class="pill">${esc(s.category)}</span><div class="grow small">${esc(s.description || "")}</div></div>`).join("")}</div>` : ""}
+    </div></div>`;
+}
+function agentsTable(a) {
+  if (!a.length) return `<div class="empty">Sin agentes en el informe.</div>`;
+  return `<table class="t"><thead><tr><th>Agente</th><th>Motor</th><th class="r">Conversaciones</th><th class="r">Mensajes</th><th class="r">Herramientas</th><th class="r">Días</th><th>Canales</th><th>Rutinas</th><th class="r">Errores</th></tr></thead><tbody>` +
+    a.map((x) => `<tr><td><span class="mono">${esc(x.ref)}</span>${x.main ? ' <span class="pill on">principal</span>' : ""}</td><td>${esc(x.engine || "—")}</td><td class="r num">${fmt(x.sessions)}</td><td class="r num">${fmt(x.messages)}</td><td class="r num">${fmt(x.tool_calls)}</td><td class="r num">${fmt(x.active_days)}</td>
+      <td class="small">${(x.channels || []).map((c) => esc(CHANNEL[c] || c)).join(", ") || "—"}</td>
+      <td class="small">${x.routines && x.routines.runs ? fmt(x.routines.runs) + (x.routines.failed ? " · " + st("warning", x.routines.failed + " fallaron") : "") : "—"}</td><td class="r num">${fmt(x.errors)}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+function tabRecs(p, d) {
+  p.innerHTML = `<div class="grid two">
+    <div class="card"><h3>Nueva recomendación</h3>
+      <label class="f"><span>Título</span><input type="text" id="rt" maxlength="200" placeholder="Por ejemplo: Automatiza tu resumen de citas del lunes"></label>
+      <label class="f"><span>Texto</span><textarea id="rb" rows="6" maxlength="4000" placeholder="Qué hacer, por qué le ahorra tiempo y cómo pedírselo a su agente."></textarea></label>
+      <button class="btn primary" id="rs">Enviar</button> <span class="muted small">Le llega con su siguiente conexión (como mucho en un día), con aviso por Telegram.</span></div>
+    <div class="card"><h3>Enviadas</h3><div class="list">${d.recommendations.length ? d.recommendations.map((r) => `<div class="item"><div class="grow"><b>${esc(r.title)}</b><div class="small muted">${esc(day(r.created_at))}</div><div class="small" style="white-space:pre-wrap;margin-top:4px">${esc(r.body)}</div>${r.comment ? `<div class="small" style="margin-top:4px">💬 ${esc(r.comment)}</div>` : ""}</div>
+      <div>${r.answer ? st(...(ANSWER[r.answer] || ["neutral", r.answer])) : r.delivered_at ? st("neutral", "Entregada, sin respuesta") : st("warning", "Por entregar")}</div></div>`).join("") : `<div class="empty">Ninguna todavía.</div>`}</div></div></div>`;
+  $("#rs").onclick = (e) => busy(e.target, async () => {
+    const r = await api("/api/recommend", { install: cur.id, title: $("#rt").value, body: $("#rb").value });
+    if (!r.ok) return toast("No se pudo: " + (r.error || ""));
+    toast("Recomendación enviada."); await new Promise((x) => setTimeout(x, 900)); viewCliente(cur.id, "recomendaciones");
+  });
+}
+
+function threadHtml(t, showCustomer) {
+  const who = { cliente: "Cliente", hq: "Olivaw HQ" };
+  return `<div class="card thread" style="margin-bottom:12px" data-t="${esc(t.id)}">
+    <div class="row" style="justify-content:space-between"><div><b>${esc(t.subject)}</b>
+      <div class="small muted">${showCustomer ? `<a href="#/cliente/${esc(t.install_id)}/consultas">${esc(t.customer || t.install_id)}</a> · ` : ""}${t.channel === "telegram" ? "por Telegram" : "desde su consola"} · ${esc(when(t.created_at))} · <span class="mono">${esc(t.id)}</span></div></div>${tStatus(t.status)}</div>
+    ${t.messages.map((m) => `<div class="msg ${m.who === "hq" ? "hq" : ""}"><div class="who">${esc(who[m.who] || m.who)} · ${esc(when(m.at))}${m.who === "hq" && !m.delivered_at ? " · por entregar" : ""}</div>${esc(m.text)}</div>`).join("")}
+    <div class="row" style="margin-top:10px;align-items:flex-end"><textarea class="grow" rows="2" data-reply placeholder="Responder…"></textarea>
+      <select data-status style="width:auto"><option value="respondido">Respondida</option><option value="necesita_persona">Necesita persona</option><option value="cerrado">Cerrar</option></select>
+      <button class="btn primary" data-send>Enviar</button></div></div>`;
+}
+function bindThreads(after) {
+  $$(".thread").forEach((card) => {
+    $("[data-send]", card).onclick = (e) => busy(e.target, async () => {
+      const text = $("[data-reply]", card).value.trim(), status = $("[data-status]", card).value;
+      if (!text && status !== "cerrado") return toast("Escribe la respuesta.");
+      const r = await api("/api/reply", { ticket: card.dataset.t, text, status });
+      if (!r.ok) return toast("No se pudo: " + (r.error || ""));
+      toast(r.pushed ? "Enviada: ya le llegó." : "Guardada: le llega con su próxima conexión.");
+      await new Promise((x) => setTimeout(x, 900)); after();
+    });
+  });
+}
+function tabConsultas(p, d) {
+  p.innerHTML = d.tickets.length ? d.tickets.map((t) => threadHtml(t, false)).join("") : `<div class="card empty">Este cliente no ha escrito a soporte.</div>`;
+  bindThreads(() => viewCliente(cur.id, "consultas"));
+}
+
+function tabSoporte(p, d) {
+  const c = d.install.consent || {};
+  p.innerHTML = `<div class="card"><h3>Mirar su Olivaw (sólo lectura)</h3>
+    ${c.support_read ? "" : `<p>${st("warning", "Tiene apagado «Soporte puede ver»")} <span class="small muted">Su Olivaw rechazará la consulta hasta que lo encienda.</span></p>`}
+    <div class="row"><input type="text" id="sAg" placeholder="agente (para registros o canal), ej. default" style="max-width:260px"><input type="number" id="sLn" placeholder="líneas" style="max-width:110px"></div>
+    <div class="row" style="margin-top:10px">${READS.map(([k, l]) => `<button class="btn" data-r="${k}">${esc(l)}</button>`).join("")}</div>
+    <div id="sOut" style="margin-top:12px"></div>
+    <p class="small muted">Las reparaciones las pide el agente de soporte: lo pre-aprobado se hace solo y lo demás lo aprueba el cliente en su consola.</p></div>`;
+  $$("[data-r]", p).forEach((b) => b.onclick = () => busy(b, async () => {
+    $("#sOut").innerHTML = `<span class="muted">Preguntando a su Olivaw… (el diagnóstico tarda hasta un minuto)</span>`;
+    const args = {}; if ($("#sAg").value.trim()) args.agente = $("#sAg").value.trim(); if ($("#sLn").value) args.lineas = $("#sLn").value;
+    const r = await api("/api/support", { install: cur.id, route: b.dataset.r, args });
+    const err = { no_consent: "no tiene encendido «Soporte puede ver»", not_connected: "su Olivaw no está conectado ahora", timeout: "su Olivaw no respondió a tiempo", not_allowed: "esa consulta no existe en su versión" };
+    $("#sOut").innerHTML = r.ok ? `<pre class="json">${esc(JSON.stringify(r.data, null, 1))}</pre>` : st("serious", "No se pudo") + ` <span>${esc(err[r.error] || r.error || "")}</span>`;
+  }));
+}
+function tabHistorial(p, d) {
+  p.innerHTML = `<div class="grid two">
+    <div class="card"><h3>Consultas de soporte a su Olivaw</h3><div class="list">${d.support_calls.length ? d.support_calls.map((x) => `<div class="item"><div class="grow"><b>${esc(x.route)}</b><div class="small muted">${esc(when(x.at))}</div></div>${x.ok ? st("good", "bien") : st("serious", x.error || "falló")}</div>`).join("") : `<div class="empty">Ninguna.</div>`}</div></div>
+    <div class="card"><h3>Reparaciones y su decisión</h3><div class="list">${d.fix_events.length ? d.fix_events.map((x) => `<div class="item"><div class="grow"><b>${esc(x.route)}</b> · ${esc(x.decision)}<div class="small muted">${esc(when(x.at))}</div><div class="small">${esc(x.detail || "")}</div></div>${x.ok ? st("good", "hecho") : st("serious", "no se hizo")}</div>`).join("") : `<div class="empty">Ninguna.</div>`}</div></div></div>`;
+}
+
+async function viewConsultas(filter) {
+  const f = filter || "pendientes";
+  const d = await api("/api/tickets" + (["abierto", "respondido", "necesita_persona", "cerrado"].includes(f) ? "?status=" + f : ""));
+  if (!d.ok) return main.innerHTML = `<div class="card empty">${esc(d.error || "Error")}</div>`;
+  const list = f === "pendientes" ? d.tickets.filter((t) => t.status === "abierto" || t.status === "necesita_persona") : d.tickets;
+  const tabs = [["pendientes", "Pendientes"], ["necesita_persona", "Necesitan persona"], ["abierto", "Abiertas"], ["respondido", "Respondidas"], ["cerrado", "Cerradas"], ["todas", "Todas"]];
+  main.innerHTML = `<h1>Consultas</h1><p class="sub">Lo que los clientes preguntan desde su consola o por Telegram. El agente de soporte contesta solo las abiertas; aquí ves todo y puedes contestar tú.</p>
+    <div class="subtabs">${tabs.map(([k, l]) => `<button data-f="${k}" class="${f === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
+    <div id="th">${list.length ? list.map((t) => threadHtml(t, true)).join("") : `<div class="card empty">Nada por aquí.</div>`}</div>`;
+  $$("[data-f]").forEach((b) => b.onclick = () => { location.hash = "#/consultas/" + b.dataset.f; });
+  bindThreads(() => viewConsultas(f));
+}
+
+async function viewCodigos() {
+  const d = await api("/api/codes");
+  main.innerHTML = `<h1>Códigos de alta</h1><p class="sub">Un código por cliente: lo escribe en Olivaw → Olivaw HQ y su computadora queda conectada. El nombre que pones aquí es lo único que liga la instalación con la persona, y sólo vive en HQ.</p>
+    <div class="grid two"><div class="card"><h3>Nuevo código</h3>
+      <label class="f"><span>Cliente</span><input type="text" id="cn" maxlength="120" placeholder="Por ejemplo: Clínica Ruiz"></label>
+      <div class="row"><label class="f grow"><span>Nota (opcional)</span><input type="text" id="cno" maxlength="300" placeholder="plan, quién lo refirió…"></label>
+      <label class="f" style="width:110px"><span>Vale (días)</span><input type="number" id="cd" value="14" min="1" max="90"></label></div>
+      <button class="btn primary" id="cgo">Crear código</button><div id="cout" style="margin-top:14px"></div></div>
+    <div class="card" style="padding:4px 6px"><div class="tablewrap">${(d.codes || []).length ? `<table class="t"><thead><tr><th>Código</th><th>Cliente</th><th>Creado</th><th>Estado</th></tr></thead><tbody>${d.codes.map((c) => {
+      const used = c.used_at, exp = !used && c.expires_at < Date.now() / 1000;
+      return `<tr><td class="mono">${esc(c.code.slice(0, 5) + "-" + c.code.slice(5))}</td><td>${esc(c.customer)}${c.note ? `<div class="small muted">${esc(c.note)}</div>` : ""}</td><td>${esc(day(c.created_at))}</td>
+        <td>${used ? `<a href="#/cliente/${esc(c.install_id)}">${st("good", "Usado " + day(used))}</a>` : exp ? st("neutral", "Venció") : st("warning", "Vence " + day(c.expires_at))}</td></tr>`;
+    }).join("")}</tbody></table>` : `<div class="empty">Ningún código todavía.</div>`}</div></div></div>`;
+  $("#cgo").onclick = (e) => busy(e.target, async () => {
+    const r = await api("/api/code", { customer: $("#cn").value, note: $("#cno").value, days: +$("#cd").value || 14 });
+    if (!r.ok) return toast("No se pudo: " + (r.error || ""));
+    $("#cout").innerHTML = `<div class="muted small">Código para ${esc($("#cn").value)} (vale ${esc($("#cd").value)} días, una vez):</div><div class="code-big">${esc(r.code)}</div><button class="btn sm" id="cc">Copiar</button>`;
+    $("#cc").onclick = () => navigator.clipboard.writeText(r.code).then(() => toast("Copiado."));
+  });
+}
+
+async function viewDatos() {
+  const [s, tg] = await Promise.all([api("/api/store"), api("/api/telegram", {})]);
+  const names = { installs: "Instalaciones", codes: "Códigos", reports: "Informes semanales", recommendations: "Recomendaciones", tickets: "Consultas", ticket_messages: "Mensajes de consultas", support_calls: "Consultas de soporte", fix_events: "Reparaciones", erasures: "Borrados" };
+  main.innerHTML = `<h1>Datos</h1><p class="sub">Dónde vive la información de HQ y en qué estado está.</p>
+    <div class="grid two">
+      <div class="card"><h3>En Cloudflare (la fuente)</h3><p style="margin-top:0">Base de datos <b>D1</b> (SQLite) <span class="mono">olivaw-hq</span>. Cloudflare guarda 30 días de historial para restaurarla a cualquier minuto (Time Travel).</p>
+        <h3>En esta computadora (la copia que lee este panel)</h3>
+        <p style="margin-top:0">Un archivo <b>SQLite</b>, al día cada ${esc(Math.round((s.sync_every_s || 120) / 60))} minutos y tras cada acción. Ábrelo con DB Browser for SQLite o cualquier herramienta SQL; las vistas <span class="mono">v_installs</span>, <span class="mono">v_reports</span> y <span class="mono">v_weekly</span> ya sacan los números del JSON. El esquema está documentado en <span class="mono">hq/DATOS.md</span>.</p>
+        <div class="mono" style="word-break:break-all;background:var(--surface-2);padding:8px;border-radius:8px">${esc(s.path)}</div>
+        <div class="list" style="margin-top:10px">
+          <div class="item"><div class="grow">Última sincronización</div><div>${esc(when(s.last_sync))}</div></div>
+          <div class="item"><div class="grow">Estado</div><div>${s.last_error ? st("serious", s.last_error) : st("good", "bien")}</div></div>
+          <div class="item"><div class="grow">Tamaño</div><div>${esc((s.bytes / 1024).toFixed(0))} KB · esquema v${esc(s.schema_version)}</div></div></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="sNow">Sincronizar ahora</button><button class="btn" id="sFull">Reconstruir la copia desde cero</button></div></div>
+      <div><div class="card" style="padding:4px 6px"><table class="t"><thead><tr><th>Tabla</th><th class="r">Filas</th></tr></thead><tbody>${Object.entries(s.counts || {}).map(([k, v]) => `<tr><td>${esc(names[k] || k)} <span class="mono muted">${esc(k)}</span></td><td class="r num">${fmt(v)}</td></tr>`).join("")}</tbody></table></div>
+        <div class="card" style="margin-top:12px"><h3>Bot de soporte en Telegram</h3>${tg.ok ? `<div class="list"><div class="item"><div class="grow">@olivaw_support_bot</div>${tg.webhook_set ? st("good", "conectado") : st("critical", "sin webhook")}</div>
+          <div class="item"><div class="grow">Chats de clientes conectados</div><div>${fmt(tg.linked_chats)}</div></div>
+          <div class="item"><div class="grow">Avisos para ti</div><div>${tg.owner ? st("good", "configurado") : st("warning", "sin configurar")}</div></div>
+          ${tg.last_error ? `<div class="item"><div class="grow">Último error de Telegram</div><div class="small">${esc(tg.last_error)}</div></div>` : ""}</div>` : st("neutral", "No pude consultarlo") + ` <span class="small">${esc(tg.error || "")}</span>`}</div></div></div>`;
+  $("#sNow").onclick = (e) => busy(e.target, async () => { const r = await api("/api/sync", {}); toast(r.ok ? "Sincronizado." : "Falló: " + r.error); await refreshStore(); viewDatos(); });
+  $("#sFull").onclick = (e) => { if (!confirm("¿Borrar la copia local y volver a traer todo de HQ? (HQ no se toca)")) return; busy(e.target, async () => { const r = await api("/api/sync", { full: true }); toast(r.ok ? "Copia reconstruida." : "Falló: " + r.error); await refreshStore(); viewDatos(); }); };
+}
+
+/* ── routing ───────────────────────────────────────────────────────────── */
+async function route() {
+  const parts = (location.hash.replace(/^#\/?/, "") || "resumen").split("/");
+  const top = parts[0] === "cliente" ? "clientes" : parts[0];
+  $$("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === top));
+  try {
+    if (parts[0] === "cliente" && parts[1]) await viewCliente(decodeURIComponent(parts[1]), parts[2]);
+    else if (parts[0] === "clientes") await viewClientes();
+    else if (parts[0] === "consultas") await viewConsultas(parts[1]);
+    else if (parts[0] === "codigos") await viewCodigos();
+    else if (parts[0] === "datos") await viewDatos();
+    else await viewResumen();
+  } catch (e) {
+    main.innerHTML = `<div class="card empty">El panel no responde. ¿Sigue abierto <span class="mono">hq_panel.py</span>?<div class="small">${esc(e.message)}</div></div>`;
+  }
+}
+window.addEventListener("hashchange", () => { if (!location.hash.startsWith("#/cliente/") || location.hash.split("/")[2] !== cur.id) window.scrollTo(0, 0); route(); });
+// Quietly keep the page current, unless you are in the middle of writing something.
+setInterval(async () => {
+  await refreshStore();
+  const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  const drafts = $$("textarea, input[type=text]").some((x) => x.value.trim());
+  if (!typing && !drafts && !$("details[open]") && !$(".tip[style*='block']")) route();
+}, 60000);
+refreshStore();
+route();
+</script>
+</body>
+</html>

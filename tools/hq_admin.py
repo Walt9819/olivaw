@@ -13,6 +13,9 @@
   python tools/hq_admin.py tickets [--status abierto|respondido|necesita_persona|cerrado]
   python tools/hq_admin.py ticket tk_...
   python tools/hq_admin.py reply tk_... "Texto" [--status respondido|necesita_persona|cerrado]
+  python tools/hq_admin.py telegram-link ins_...    (enlace de 30 min para conectar su chat con el bot)
+  python tools/hq_admin.py telegram-setup           (registra el webhook del bot de soporte)
+  python tools/hq_admin.py telegram-status
 
 The admin token comes from OLIVAW_HQ_ADMIN, or is asked for (never echoed). The URL from
 OLIVAW_HQ_URL, default the deployed worker.
@@ -150,6 +153,10 @@ def main():
     tl.add_argument("--status", default="")
     tk = sub.add_parser("ticket")
     tk.add_argument("ticket")
+    tg = sub.add_parser("telegram-link")
+    tg.add_argument("install")
+    sub.add_parser("telegram-setup")
+    sub.add_parser("telegram-status")
     rp = sub.add_parser("reply")
     rp.add_argument("ticket")
     rp.add_argument("text")
@@ -201,6 +208,14 @@ def main():
                 for m in t.get("messages") or []:
                     print("   %s %s: %s" % (when(m["at"]), "Cliente" if m["who"] == "cliente"
                                             else "HQ", m["text"].replace("\n", "\n      ")))
+    elif a.cmd == "telegram-link":
+        r = call("POST", "/admin/telegram/link", {"install": a.install})
+        print(r["link"])
+        print("Vale %s minutos y una sola vez." % r.get("expires_in_minutes"))
+    elif a.cmd == "telegram-setup":
+        print(json.dumps(call("POST", "/admin/telegram/setup", {}), indent=1, ensure_ascii=False))
+    elif a.cmd == "telegram-status":
+        print(json.dumps(call("GET", "/admin/telegram/status"), indent=1, ensure_ascii=False))
     elif a.cmd == "reply":
         out = call("POST", "/admin/tickets/reply", {"ticket": a.ticket, "text": a.text,
                                                      "status": a.status})

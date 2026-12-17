@@ -5360,6 +5360,10 @@
       'Telegram desde ayer"></textarea></label>' +
       '<button class="btn btn-primary btn-sm" id="hqAskSend">Enviar a Olivaw HQ</button> ' +
       '<span class="pill" id="hqAskPill" style="display:none"></span>' +
+      '<div class="small" style="margin-top:10px">¿Prefieres Telegram? ' +
+      '<button class="btn btn-soft btn-xs" id="hqTg">Hablar con soporte por Telegram</button> ' +
+      '<span class="pill" id="hqTgPill" style="display:none"></span>' +
+      '<div id="hqTgLink" style="margin-top:6px"></div></div>' +
       '<div id="hqTickets" style="margin-top:12px"></div></div>' +
       '<div id="hqApprovals"></div>' +
       '<h2>Lo que hizo soporte en esta computadora</h2>' +
@@ -5484,6 +5488,20 @@
         return api("hq/support/ask", { text: el("hqAsk").value });
       }, "Enviando…").then(function (r) {
         if (r && r.ok) { el("hqAsk").value = ""; hqPaintSupport(); }
+      });
+    };
+    el("hqTg").onclick = function () {
+      var p = el("hqTgPill");
+      p.style.display = "inline-flex";
+      runTest(el("hqTg"), p, function () {
+        return api("hq/support/telegram", {});
+      }, "Preparando…").then(function (r) {
+        if (r && r.ok && /^https:\/\/t\.me\//.test(r.link || "")) {
+          el("hqTgLink").innerHTML = '<a class="btn btn-primary btn-xs" target="_blank" ' +
+            'rel="noopener" href="' + esc(r.link) + '">Abrir el chat de soporte en Telegram</a>' +
+            ' <span class="small muted">Toca Iniciar en Telegram. El enlace vale 30 minutos ' +
+            'y conecta ese chat con tu Olivaw; puedes desconectarlo con /desconectar.</span>';
+        }
       });
     };
     hqPaintSupport();
