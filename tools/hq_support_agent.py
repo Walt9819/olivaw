@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The Olivaw HQ support agent. Answers customers' tickets, 24/7.
 
-  python tools/hq_support_agent.py              # keep answering, checks every 2 minutes
+  python tools/hq_support_agent.py              # keep answering, checks every 30 seconds
   python tools/hq_support_agent.py --once       # one pass and exit
   python tools/hq_support_agent.py --dry-run    # write the answers, show them, send nothing
 
@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -163,10 +164,47 @@ def tell_owner(text):
         return False
 
 
+TYPING_EVERY = 4      # Telegram shows "escribiendo…" for about 5 seconds per call
+
+
+class Typing(object):
+    """While Claude works on a Telegram ticket, the customer's chat shows "escribiendo…",
+    so they know an answer is coming. Best effort: a failed call is simply skipped."""
+
+    def __init__(self, ticket, call=None, every=TYPING_EVERY):
+        self.ticket, self.every = ticket, every
+        self.call = call or (lambda: A.call("POST", "/admin/tickets/typing",
+                                            {"ticket": ticket}, soft=True))
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        deadline = time.time() + TIMEOUT
+        while not self.stop.is_set() and time.time() < deadline:
+            try:
+                self.call()
+            except BaseException:  # noqa: BLE001 - A.call exits on network trouble
+                pass
+            self.stop.wait(self.every)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join(5)
+
+
 def handle(t, installs, dry=False):
     inst = installs.get(t["install_id"])
+    typing = Typing(t["id"]) if t.get("channel") == "telegram" and not dry else None
     try:
-        r = ask_claude(t, inst)
+        if typing:
+            with typing:
+                r = ask_claude(t, inst)
+        else:
+            r = ask_claude(t, inst)
     except Exception as e:  # noqa: BLE001
         r = {"reply": "", "escalate": True, "note": "falló el agente: %s" % str(e)[:200]}
     reply = r["reply"]
@@ -203,7 +241,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--interval", type=int, default=120)
+    ap.add_argument("--interval", type=int, default=30)
     a = ap.parse_args()
     if a.once or a.dry_run:
         print("%d consulta(s) atendida(s)." % one_pass(a.dry_run))

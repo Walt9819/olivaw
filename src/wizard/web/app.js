@@ -7392,6 +7392,43 @@
       if (ev.key === "Escape" && SOS.open) closeSos();
     });
   })();
+  // Telegram support, one click from anywhere (sidebar, SOS header, the floating 💬).
+  // Connected to Olivaw HQ, the click asks HQ for a one-time link that also connects the
+  // chat with this Olivaw, so support can look at it; otherwise, or if HQ does not answer,
+  // it opens the plain bot, which passes the message on to a person all the same.
+  var TG_SUPPORT = "https://t.me/olivaw_support_bot";
+  function openTgSupport(ev) {
+    if (ev) ev.preventDefault();
+    // The tab is opened now, inside the click, or the browser blocks it as a popup; it is
+    // pointed at the link once HQ has answered.
+    var w = null;
+    try { w = window.open("", "_blank"); } catch (e) { w = null; }
+    function go(link) {
+      if (w && !w.closed) {
+        try { w.opener = null; } catch (e) { /* cross-origin already */ }
+        w.location.href = link;
+      } else {
+        location.href = link;
+      }
+    }
+    var done = false;
+    var timer = setTimeout(function () { if (!done) { done = true; go(TG_SUPPORT); } }, 8000);
+    api("hq/support/telegram", {}).then(function (r) {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      go(r && r.ok && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=[A-Za-z0-9_-]+$/.test(r.link || "")
+         ? r.link : TG_SUPPORT);
+    }, function () {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      go(TG_SUPPORT);
+    });
+  }
+  (function wireTgHelp() {
+    Array.prototype.forEach.call(document.querySelectorAll(".tg-help"), function (a) {
+      a.onclick = openTgSupport;
+    });
+  })();
   // ── boot ──────────────────────────────────────────────────────────────
   // ── the opening ─────────────────────────────────────────────────────────────
   // Olivaw checks a fair amount when it opens, and it used to do all of it behind one grey

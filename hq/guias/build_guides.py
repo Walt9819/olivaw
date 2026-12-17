@@ -255,7 +255,7 @@ def welcome():
         "En Olivaw está <b>Olivaw SOS</b>: describe el problema y te ayuda a revisarlo, "
         "aunque Telegram no responda.",
         "Escríbenos a <b>%s</b>. Para que el soporte pueda revisar tu Olivaw, conecta ese "
-        "chat una vez desde <b>Olivaw HQ → Hablar con soporte por Telegram</b>; desde ahí "
+        "chat una vez con el botón <b>Soporte por Telegram</b> (siempre a la vista en Olivaw); desde ahí "
         "nuestro agente te contesta en el mismo chat, a cualquier hora." % CONTACT,
         "Si hace falta que veamos tu pantalla: en Windows abre <b>Asistencia rápida</b> "
         "(búscala en el menú Inicio), elige <b>Obtener ayuda</b>, escribe el código que te "

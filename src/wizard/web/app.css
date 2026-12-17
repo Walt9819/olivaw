@@ -312,6 +312,17 @@ body.console .nav{display:none}
 .sos-fab:active{transform:scale(.97)}
 body.sos-open .sos-fab{display:none !important}
 @media(max-width:860px){ .sos-fab{display:grid} }
+/* Telegram support: in the sidebar, in the SOS header, and floating above 🆘 when the
+   sidebar is hidden. Anchors dressed as buttons. */
+a.tg-help{text-decoration:none}
+.tg-fab{position:fixed; right:16px; bottom:138px; z-index:55; width:48px; height:48px;
+  border-radius:50%; display:none; place-items:center; font-size:22px; line-height:1;
+  background:var(--panel); border:1.5px solid var(--line); box-shadow:var(--shadow);
+  transition:transform .15s}
+.tg-fab:hover{transform:translateY(-2px) scale(1.04)}
+body.sos-open .tg-fab{display:none !important}
+@media(max-width:860px){ .tg-fab{display:grid} }
+@media(max-width:600px){ #tgHelpSos .tg-help-label{display:none} }
 
 /* ── SOS console overlay (support, not a setup step) ───────────────────────── */
 body.sos-open{overflow:hidden}

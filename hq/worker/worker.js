@@ -76,6 +76,8 @@ export default {
           return await admin(request, env, (r, e) => listTickets(r, e, url));
         case "POST /admin/tickets/reply":
           return await admin(request, env, hqReply);
+        case "POST /admin/tickets/typing":
+          return await admin(request, env, hqTyping);
         case "GET /admin/support/approvals":
           return await admin(request, env, (r, e) => listFixEvents(r, e, url));
         case "POST /v1/support/telegram-link":
@@ -446,6 +448,25 @@ async function hqReply(request, env) {
   return json({ ok: true, ...out, status, owner_notified });
 }
 
+// "Escribiendo…" in the customer's Telegram chat while the support agent works on an answer.
+// Telegram shows it for about 5 seconds (or until the next message), so the agent calls
+// this every few seconds for as long as it is thinking. Nothing to do for console tickets.
+async function hqTyping(request, env) {
+  const b = (await readJson(request)) || {};
+  const t = await env.DB.prepare("SELECT install_id, channel FROM tickets WHERE id = ?")
+    .bind(String(b.ticket || "")).first();
+  if (!t) return json({ ok: false, error: "not_found" }, 404);
+  if (t.channel !== "telegram") return json({ ok: true, sent: 0 });
+  const chats = (await env.DB.prepare("SELECT chat_id FROM tg_links WHERE install_id = ?")
+    .bind(t.install_id).all()).results || [];
+  let sent = 0;
+  for (const c of chats) {
+    const v = await tg(env, "sendChatAction", { chat_id: c.chat_id, action: "typing" });
+    if (v && v.ok) sent++;
+  }
+  return json({ ok: true, sent });
+}
+
 // An answer from HQ, into the thread and on to the customer the way they wrote in: the bot
 // for a Telegram ticket, their console (the line now, or the next hello) for the rest.
 async function deliverHq(env, t, text, status) {
@@ -574,13 +595,13 @@ const TG = {
   linked: "Listo: este chat quedó conectado con tu Olivaw. Escríbeme aquí cuando necesites " +
     "ayuda y lo reviso con tu instalación.",
   badLink: "Ese enlace ya no vale (dura " + TG_LINK_MINUTES + " minutos y se usa una vez). " +
-    "Pide uno nuevo en Olivaw → Olivaw HQ → Hablar con soporte por Telegram.",
+    "Pide uno nuevo con el botón «Soporte por Telegram» de Olivaw.",
   hello: "Hola, soy el soporte de Olivaw. Escríbeme tu pregunta y te contesto por aquí.",
   helloLinked: "Hola de nuevo. Este chat está conectado con tu Olivaw: escríbeme qué necesitas.",
   notText: "Por ahora solo leo mensajes de texto. Escríbeme lo que necesitas.",
   received: "Recibido. Lo reviso y te contesto aquí en unos minutos.",
   unlinked: "Gracias, te respondemos por aquí pronto. Si ya tienes Olivaw, conecta este chat " +
-    "desde Olivaw → Olivaw HQ → Hablar con soporte por Telegram, así podemos revisar tu instalación.",
+    "con el botón «Soporte por Telegram» de Olivaw, así podemos revisar tu instalación.",
   unlinkedDone: "Listo, este chat ya no está conectado con tu Olivaw.",
 };
 
@@ -650,6 +671,8 @@ async function tgMessage(env, msg) {
       .bind("msg_" + hex(randomBytes(6)), open.id, now(), body).run();
     await env.DB.prepare("UPDATE tickets SET status = 'abierto', updated_at = ? WHERE id = ?")
       .bind(now(), open.id).run();
+    // No "received" for a follow-up, but a moment of "escribiendo…" says it was read.
+    await tg(env, "sendChatAction", { chat_id: chat, action: "typing" });
     return;
   }
   const tid = "tk_" + hex(randomBytes(6));

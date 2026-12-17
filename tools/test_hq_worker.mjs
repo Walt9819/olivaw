@@ -244,6 +244,18 @@ check("a linked chat's message is a ticket for that install", tgT.length === 1 &
 check("and the customer hears it was received", /Recibido/.test(lastTo(222).text));
 r = await tgPost({ chat: 222, text: "Desde ayer" });
 check("a follow-up joins the same ticket", env.DB._db.prepare("SELECT count(*) n FROM ticket_messages WHERE ticket_id = ?").get(tgT[0].id).n === 2);
+const lastAct = () => [...sentTg].reverse().find((m) => m.method === "sendChatAction");
+check("and is acknowledged with a moment of typing", lastAct() && String(lastAct().chat_id) === "222" && lastAct().action === "typing");
+let nAct = sentTg.filter((m) => m.method === "sendChatAction").length;
+r = await j(await call(env, "POST", B + "/admin/tickets/typing", { headers: ADM, body: JSON.stringify({ ticket: tgT[0].id }) }));
+check("while the agent thinks, the chat shows typing", r.ok && r.sent === 1 &&
+      sentTg.filter((m) => m.method === "sendChatAction").length === nAct + 1 && String(lastAct().chat_id) === "222", r);
+r = await j(await call(env, "POST", B + "/admin/tickets/typing", { body: JSON.stringify({ ticket: tgT[0].id }) }));
+check("typing is admin-only", r.status === 401 || r.ok === false, r);
+r = await j(await call(env, "POST", B + "/admin/tickets/typing", { headers: ADM, body: JSON.stringify({ ticket: tk }) }));
+check("a console ticket has no chat to type in", r.ok && r.sent === 0, r);
+r = await j(await call(env, "POST", B + "/admin/tickets/typing", { headers: ADM, body: JSON.stringify({ ticket: "tk_nope" }) }));
+check("an unknown ticket is not found", r.ok === false && r.error === "not_found", r);
 r = await tgPost({ chat: 222, text: undefined });
 check("a photo or voice note gets a polite word", /solo leo/.test(lastTo(222).text));
 

@@ -53,6 +53,12 @@
       <button class="btn btn-soft btn-sm" id="helpBtn" style="width:100%;justify-content:center">
         🆘 ¿Algo falla? <span data-brain-name>Habla con Olivaw</span>
       </button>
+      <!-- Always visible, like the SOS button above: a person at Olivaw HQ on Telegram.
+           The click asks for a one-time link that connects the chat with this Olivaw (when
+           it is connected to HQ); the href is the plain bot, the fallback. See wireTgHelp(). -->
+      <a class="btn btn-soft btn-sm tg-help" id="tgHelpBtn" href="https://t.me/olivaw_support_bot"
+         target="_blank" rel="noopener" style="width:100%;justify-content:center"
+         title="Escríbenos por Telegram: te contestamos ahí">💬 Soporte por Telegram</a>
       <button class="btn btn-ghost btn-sm" id="closeBtn" hidden
               style="width:100%;justify-content:center">Cerrar</button>
       <div class="sidebar-foot">
@@ -83,6 +89,8 @@
        which is exactly when something is broken and help must still be one click away. -->
   <button class="sos-fab" id="sosFab" title="¿Algo falla? Habla con Olivaw"
           aria-label="Ayuda: hablar con Olivaw">🆘</button>
+  <a class="tg-fab tg-help" id="tgHelpFab" href="https://t.me/olivaw_support_bot" target="_blank"
+     rel="noopener" title="Soporte por Telegram" aria-label="Soporte por Telegram">💬</a>
 
   <!-- SOS console: an overlay, opened only by the 🆘 button (or #rescue). Not a wizard step:
        it is support, not setup — and it must be reachable at any moment, even mid-install. -->
@@ -96,6 +104,8 @@
         </span>
       </div>
       <div class="row">
+        <a class="btn btn-soft btn-sm tg-help" id="tgHelpSos" href="https://t.me/olivaw_support_bot"
+           target="_blank" rel="noopener" title="Escríbenos por Telegram: te contestamos ahí">💬 <span class="tg-help-label">Soporte por Telegram</span></a>
         <button class="btn btn-soft btn-sm" id="sosNew">＋ Nueva conversación</button>
         <button class="btn btn-ghost btn-sm" id="sosClose" title="Cerrar (Esc)">✕</button>
       </div>
