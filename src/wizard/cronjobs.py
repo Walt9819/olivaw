@@ -186,7 +186,7 @@ def _row(job):
     flags."""
     deliver = job.get("deliver")
     origin = job.get("origin") if isinstance(job.get("origin"), dict) else {}
-    return {
+    row = {
         "id": str(job.get("id") or ""),
         "name": str(job.get("name") or job.get("id") or "sin nombre"),
         "schedule": _sched(job),
@@ -196,6 +196,7 @@ def _row(job):
         "next_run": str(job.get("next_run_at") or ""),
         "last_status": str(job.get("last_status") or ""),
         "last_error": _short(job.get("last_error"), 200),
+        "last_delivery_error": _short(job.get("last_delivery_error"), 200),
         # A script job's whole message IS its stdout - those are the ones where "only tell
         # me if it broke" changes the most, so the console marks them.
         "script": bool(job.get("no_agent")) or bool(job.get("script")),
@@ -204,8 +205,18 @@ def _row(job):
         "where": str(origin.get("platform") or ""),
         "clean": bool(job.get("olivaw_clean")),
         "only_on_error": bool(job.get("olivaw_only_on_error")),
+        "can_wait": bool(job.get("olivaw_can_wait")),
+        # Set only while a move is pending: the run the plan limit pushed, and where to.
+        "deferred": _pending_deferral(job),
         "what": _short(job.get("prompt") or job.get("script") or ""),
     }
+    # A failed run, said the way a person would say it (routine_help.py).
+    try:
+        from . import routine_help
+        row["why"] = routine_help.explain(row)
+    except Exception:  # noqa: BLE001 - the explanation is extra; the row is not
+        row["why"] = None
+    return row
 
 
 def list_jobs(profile=None):
@@ -237,9 +248,12 @@ def _save(data, profile=None):
 
 
 _FLAGS = {"clean": "olivaw_clean", "only_on_error": "olivaw_only_on_error"}
+# Not read by Hermes at all, so not in _FLAGS (which decides whether the scheduler gets
+# patched): the supervisor reads it, and moves the run itself (defer_if_busy).
+_OWN_FLAGS = {"can_wait": "olivaw_can_wait"}
 
 
-def set_flags(profile=None, job_id="", clean=None, only_on_error=None):
+def set_flags(profile=None, job_id="", clean=None, only_on_error=None, can_wait=None):
     """Set one job's delivery switches. Returns that job's row, so the page repaints from
     what is now on disk rather than from what it hoped it had written.
 
@@ -249,7 +263,7 @@ def set_flags(profile=None, job_id="", clean=None, only_on_error=None):
     job_id = str(job_id or "").strip()
     if not job_id:
         raise ValueError("Falta el identificador de la tarea.")
-    if clean is None and only_on_error is None:
+    if clean is None and only_on_error is None and can_wait is None:
         raise ValueError("No había nada que cambiar.")
 
     with _Lock(profile):
@@ -264,8 +278,8 @@ def set_flags(profile=None, job_id="", clean=None, only_on_error=None):
                 break
         if found is None:
             raise ValueError("No encontré la tarea «%s» en este agente." % job_id)
-        for key, stored in _FLAGS.items():
-            val = {"clean": clean, "only_on_error": only_on_error}[key]
+        for key, stored in list(_FLAGS.items()) + list(_OWN_FLAGS.items()):
+            val = {"clean": clean, "only_on_error": only_on_error, "can_wait": can_wait}[key]
             if val is None:
                 continue
             if val:
@@ -279,6 +293,129 @@ def set_flags(profile=None, job_id="", clean=None, only_on_error=None):
         except OSError as e:
             return {"ok": False, "detail": "No pude guardar: %s" % e}
     return {"ok": True, "job": _row(found)}
+
+
+def _pending_deferral(job):
+    d = job.get("olivaw_deferred")
+    if isinstance(d, dict) and d.get("to") and d.get("to") == job.get("next_run_at"):
+        return {"from": d.get("from"), "to": d.get("to"), "pct": d.get("pct")}
+    return None
+
+
+# How close to "due" a run has to be before it is moved. The supervisor looks every 15
+# seconds and Hermes ticks every 60, so three minutes is several chances to see it first.
+DEFER_LOOKAHEAD_S = 180
+# Five minutes after the reset, so the run does not arrive at the same second as every
+# chat that was waiting for it.
+DEFER_AFTER_RESET_S = 300
+
+
+def _iso_epoch(iso):
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def defer_if_busy(profile=None, five_hour=None, high_pct=90.0, now=None):
+    """Routines the owner marked «puede esperar», moved past the 5-hour reset when the
+    window is almost used up - so a weekly digest does not spend the last 8% at 9 a.m. and
+    leave the owner's own chats waiting until the afternoon.
+
+    ``five_hour`` is plan_usage's window ({pct, resets_at}). Only that window: the weekly
+    one resets in days, and a routine postponed by days is a routine that did not happen.
+
+    A run is moved once. If the window is full again after the reset, it runs anyway: the
+    owner asked for "later", not "never". Script routines never move - they do not use the
+    brain. Returns the rows that moved.
+    """
+    import datetime
+    now = time.time() if now is None else now
+    w = five_hour or {}
+    pct, resets = w.get("pct"), w.get("resets_at")
+    if pct is None or pct < high_pct or not resets or resets <= now:
+        return []
+    moved = []
+    with _Lock(profile):
+        try:
+            data, jobs = _load(profile)
+        except (OSError, ValueError):
+            return []
+        for j in jobs:
+            if not isinstance(j, dict) or not j.get("olivaw_can_wait"):
+                continue
+            if j.get("enabled", True) is False or j.get("state") == "paused":
+                continue
+            if j.get("no_agent"):
+                continue
+            due = _iso_epoch(j.get("next_run_at"))
+            if due is None or due - now > DEFER_LOOKAHEAD_S or due >= resets:
+                continue
+            prev = j.get("olivaw_deferred")
+            if isinstance(prev, dict) and prev.get("to") == j.get("next_run_at"):
+                continue                       # already moved once: run it now
+            to = datetime.datetime.fromtimestamp(resets + DEFER_AFTER_RESET_S).astimezone()
+            j["olivaw_deferred"] = {"from": j.get("next_run_at"), "to": to.isoformat(),
+                                    "pct": round(float(pct)), "at": int(now)}
+            j["next_run_at"] = to.isoformat()
+            moved.append(_row(j))
+        if moved:
+            try:
+                _save(data, profile)
+            except OSError:
+                return []
+    return moved
+
+
+def find(profile=None, job_id=""):
+    """One job's row, or None."""
+    try:
+        _data, jobs = _load(profile)
+    except (OSError, ValueError):
+        return None
+    for j in jobs:
+        if isinstance(j, dict) and str(j.get("id") or "") == str(job_id or ""):
+            return _row(j)
+    return None
+
+
+def retry(profile=None, job_id=""):
+    """Run a routine again, now. Exactly what Hermes' own ``hermes cron run`` does
+    (``cron/jobs.py: trigger_job``): the job becomes due now and the scheduler picks it up
+    on its next tick, usually within a minute. Written here, under Hermes' lock, rather
+    than by shelling out, because the CLI picks the profile from the environment and a
+    wrong guess would re-run another agent's job with the same id.
+
+    A job the owner paused stays paused: "Reintentar" is not "reanudar", and un-pausing
+    something she switched off on purpose would be a surprise."""
+    job_id = str(job_id or "").strip()
+    if not job_id:
+        raise ValueError("Falta el identificador de la tarea.")
+    from . import routine_help
+    with _Lock(profile):
+        try:
+            data, jobs = _load(profile)
+        except (OSError, ValueError) as e:
+            return {"ok": False, "detail": "No pude leer las tareas programadas: %s" % e}
+        found = None
+        for j in jobs:
+            if isinstance(j, dict) and str(j.get("id") or "") == job_id:
+                found = j
+                break
+        if found is None:
+            raise ValueError("No encontré la tarea «%s» en este agente." % job_id)
+        if found.get("enabled", True) is False or found.get("state") == "paused":
+            return {"ok": False, "detail": "Esta rutina está en pausa. Pídele a tu agente "
+                                           "que la reanude y luego reintenta."}
+        found["state"] = "scheduled"
+        found["next_run_at"] = routine_help.now_iso()
+        try:
+            _save(data, profile)
+        except OSError as e:
+            return {"ok": False, "detail": "No pude guardar: %s" % e}
+    return {"ok": True, "job": _row(found),
+            "detail": "Listo: la rutina vuelve a correr en el próximo minuto."}
 
 
 def in_use(roster=None):

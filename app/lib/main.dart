@@ -28,6 +28,7 @@ import 'outbox.dart';
 import 'theme.dart';
 import 'voice.dart';
 import 'settings.dart';
+import 'approvals.dart';
 import 'strings.dart';
 import 'support.dart';
 import 'teams.dart';
@@ -465,8 +466,14 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   late final Link _link = Link(widget.pairing);
+  // What the agents asked permission for (approvals.dart): the badge, and a
+  // notification when something new arrives while the app is in the background.
+  late final ApprovalWatcher _approvals = ApprovalWatcher(_link, onCount: (n) {
+    if (mounted && n != _waiting) setState(() => _waiting = n);
+  });
+  int _waiting = 0;
   List<Agent> _agents = [];
   String _error = '';
   bool _loading = true;
@@ -480,8 +487,16 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _showLast();
     _refresh();
+    _approvals.start();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _approvals.inFront = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.resumed) _approvals.check();
   }
 
   /// Whatever was on this screen last time, drawn before anybody is asked anything.
@@ -496,6 +511,8 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _approvals.stop();
     _link.dispose();
     super.dispose();
   }
@@ -576,6 +593,7 @@ class _HomeState extends State<Home> {
         actions: [
           if (_tab == 0)
             IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
+          ApprovalsButton(link: _link, count: _waiting, after: _approvals.check),
           SupportButton(link: _link),
         ],
       ),
@@ -3333,6 +3351,59 @@ class _RoutinesTabState extends State<RoutinesTab> {
   String _error = '';
   bool _loading = true;
 
+  /// A failed run, in plain words (the computer's routine_help.py says them), with
+  /// the two ways out: run it again, or a person on Telegram.
+  void _explain(Map<String, dynamic> r, Map<String, dynamic> why) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text((why['title'] ?? '').toString(),
+                  style: Theme.of(c).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Text((why['what'] ?? '').toString()),
+              const SizedBox(height: 8),
+              Text((why['fix'] ?? '').toString()),
+              const SizedBox(height: 16),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                FilledButton.icon(
+                  icon: const Icon(Icons.replay),
+                  label: Text(tr('Reintentar')),
+                  onPressed: why['retry'] == true
+                      ? () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          Navigator.of(c).pop();
+                          final res = await widget.link.reach('POST', '/api/cron/retry',
+                              body: {'profile': widget.agent.slug, 'id': r['id']});
+                          messenger.showSnackBar(SnackBar(
+                              content: Text(tr((res['detail'] ??
+                                      (res['ok'] == true ? 'Listo' : 'No se pudo'))
+                                  .toString()))));
+                        }
+                      : null,
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.support_agent),
+                  label: Text(tr('Pedir ayuda')),
+                  onPressed: () {
+                    Navigator.of(c).pop();
+                    openSupport(context, widget.link);
+                  },
+                ),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -3382,9 +3453,18 @@ class _RoutinesTabState extends State<RoutinesTab> {
       separatorBuilder: (_, __) => const Divider(height: 1),
       itemBuilder: (c, i) {
         final r = _rows[i];
+        final why = r['why'] is Map ? (r['why'] as Map).cast<String, dynamic>() : null;
+        final when = (r['schedule_text'] ?? r['schedule'] ?? '').toString();
         return SwitchListTile(
           title: Text((r['name'] ?? r['id'] ?? '?').toString()),
-          subtitle: Text((r['schedule_text'] ?? r['schedule'] ?? '').toString()),
+          subtitle: why == null
+              ? Text(when)
+              : InkWell(
+                  onTap: () => _explain(r, why),
+                  child: Text('$when\n⚠️ ${(why['title'] ?? '').toString()} · ${tr('Ver qué pasó')}',
+                      style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                ),
+          isThreeLine: why != null,
           value: r['enabled'] != false,
           onChanged: (v) async {
             // Taken BEFORE the await, not after: reaching for the messenger through a

@@ -686,7 +686,7 @@ console.log("\n=== the scheduled routines can be told to be quiet ===");
   ok("a failure shows what broke", html.includes("provider timeout"));
 
   const boxes = getEl("cronBox").querySelectorAll(".cjf");
-  ok("every job has both switches", boxes.length === 6, String(boxes.length));
+  ok("every job has its three switches", boxes.length === 9, String(boxes.length));
   const already = boxes.filter((b) => b.getAttribute("data-i") === "cc33" &&
                                       b.getAttribute("data-f") === "clean")[0];
   ok("a switch already on comes back ticked", already && already.checked === true);

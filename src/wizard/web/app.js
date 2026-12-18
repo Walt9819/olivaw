@@ -40,7 +40,7 @@
     for (var _i = 0; _i < 4; _i++) _c += _cs[Math.floor(Math.random() * _cs.length)];
     S.owner_code = _c;
   }
-  var META = { providers: [], usecases: [], default_provider: "claude-code",
+  var META = { providers: [], usecases: [], starters: [], default_provider: "claude-code",
     recommended_provider: "claude-code", hermes: {},
     agents: { default: null, extra: [] }, smtp_providers: [], image_options: [], google_presets: {} };
 
@@ -406,6 +406,11 @@
       lead: "Lo que tu agente recuerda son notas de texto. En Obsidian puedes leerlas, " +
             "corregirlas y ver cómo se conectan.",
       render: function () { return secVault(true); } },
+    { id: "mudanza", scope: "team", icon: "📦", label: "Respaldo y mudanza",
+      title: "Todo Olivaw en una carpeta",
+      lead: "Guarda a tus agentes en una sola carpeta que puedes copiar a una memoria USB, " +
+            "a tu nube o a una computadora nueva — y desde ahí traerlos de vuelta.",
+      render: secPortable, wire: ePortable },
     { id: "respaldo", scope: "team", icon: "☁️", label: "Respaldo en GitHub",
       title: "Respaldo en GitHub",
       lead: "Cada noche, la carpeta de trabajo de cada agente y su diario del día se suben a " +
@@ -1614,7 +1619,7 @@
   function resetAgentFields() {
     S.brainOk = false; S.hermesOk = true;   // shared prereqs already satisfied when agents exist
     S.identity = { agent_name: "", owner_name: "", purpose: "", business: "", approach: "" };
-    S.usecases = [];
+    S.usecases = []; S.starter = "";
     S.token = ""; S.owner_id = ""; S.chat_id = ""; S.owner_username = ""; S.bot_username = "";
     S.applied = false; S.applyResult = null;
     S.team = null;        // the next agent gets asked again, not the last one's answer
@@ -1822,6 +1827,16 @@
       '<h1>Dale personalidad y un propósito</h1>' +
       '<p class="lead">Con esto tu agente arranca “templado”: ya sabe quién es, para qué existe ' +
       'y qué tareas domina. No empezará de cero.</p>' +
+      // «Ayúdame a escribirlo»: her words in, the form filled in as a suggestion.
+      '<div class="card pad" style="margin-bottom:14px"><b>✨ ¿No sabes qué poner? Cuéntamelo ' +
+      'con tus palabras</b><div class="muted small" style="margin:4px 0 8px">Por ejemplo: ' +
+      '«Soy dentista. Quiero que conteste a mis pacientes por WhatsApp, les agende citas y ' +
+      'me avise si algo es urgente.» Yo lleno el formulario y tú lo corriges.</div>' +
+      '<textarea id="agDraftIn" rows="3" placeholder="Qué quieres que haga, para quién, por ' +
+      'dónde te escriben…"></textarea><div class="row" style="margin-top:8px">' +
+      '<button class="btn btn-soft btn-sm" id="agDraft">Ayúdame a escribirlo</button>' +
+      '<span class="muted small grow" id="agDraftOut"></span></div></div>' +
+      starterChips() +
       '<div class="card pad">' +
       field("agent_name", "¿Cómo se llama tu agente?", "Daneel", id.agent_name) +
       field("purpose", "¿Para qué existe?", "En una frase. Ej: “Me ayuda a coordinar a mi equipo y clientes.”", id.purpose, true) +
@@ -1858,6 +1873,42 @@
       '<span class="muted small">Verás el archivo que guía a tu agente.</span></div>' +
       '<div id="previewWrap" style="display:none;margin-top:12px"><pre id="previewMd"></pre></div></div>';
   }
+  // Starter agents by industry (starters.py): one pick fills in what the agent is for,
+  // where to start and the abilities that kind of business uses. The routines it lists
+  // are proposed by the agent itself in its first conversations, never created here.
+  function starterChips() {
+    if (!(META.starters || []).length) return "";
+    return '<h2>¿Qué tipo de negocio es? <span class="muted small">(opcional)</span></h2>' +
+      '<div class="chips" id="stChips">' + META.starters.map(function (s) {
+        var sel = S.starter === s.id ? " sel" : "";
+        return '<div class="chip' + sel + '" data-sid="' + esc(s.id) + '" title="' +
+          esc("Rutinas que te propondrá: " + (s.routines || []).join(" · ")) + '">' +
+          '<div class="cic">' + s.icon + '</div><div class="grow">' +
+          '<div class="cttl">' + esc(s.label) + '</div>' +
+          '<div class="cblurb">' + esc(s.blurb) + '</div></div></div>';
+      }).join("") + '</div><div class="muted small" style="margin:6px 0 14px">Tu agente ' +
+      'llega sabiendo cómo funciona ese tipo de negocio, y en sus primeras conversaciones ' +
+      'te propone las rutinas que suelen servir. Sólo crea las que le digas que sí.</div>';
+  }
+
+  function pickStarter(sid, fill) {
+    var prev = S.starter;
+    if (prev) {
+      var i = S.usecases.indexOf(prev);
+      if (i >= 0) S.usecases.splice(i, 1);
+    }
+    S.starter = (prev === sid && !fill) ? "" : sid;
+    var st = (META.starters || []).filter(function (s) { return s.id === S.starter; })[0];
+    if (st) {
+      [st.id].concat(st["with"] || []).forEach(function (u) {
+        if (S.usecases.indexOf(u) < 0) S.usecases.push(u);
+      });
+      if (!(S.identity.purpose || "").trim()) S.identity.purpose = st.purpose;
+      if (!(S.identity.approach || "").trim()) S.identity.approach = st.approach;
+    }
+    save();
+  }
+
   // ── who the new agent will be able to ask ─────────────────────────────────
   // Asked here, while the agent is being created, because the alternative is what actually
   // happened on this machine: two agents arrived, were connected to nothing, and the owner
@@ -1915,6 +1966,28 @@
           save();
         };
       });
+    Array.prototype.forEach.call(document.querySelectorAll("#stChips .chip"), function (c) {
+      c.onclick = function () { pickStarter(c.getAttribute("data-sid")); render(); };
+    });
+    if (el("agDraft")) el("agDraft").onclick = function () {
+      var b = this, out = el("agDraftOut"), text = (el("agDraftIn").value || "").trim();
+      b.disabled = true; out.textContent = "Pensándolo… (puede tardar un minuto)";
+      api("agent/draft", { text: text }).then(function (r) {
+        b.disabled = false;
+        if (!r || !r.ok) { out.textContent = (r && r.detail) || "No pude."; return; }
+        ["agent_name", "purpose", "business", "approach"].forEach(function (k) {
+          if (r[k]) S.identity[k] = r[k];
+        });
+        (r.usecase_ids || []).forEach(function (u) {
+          if (S.usecases.indexOf(u) < 0) S.usecases.push(u);
+        });
+        if (r.starter) pickStarter(r.starter, true);
+        save(); render();
+        toast("Listo: revisa lo que llené y cámbialo a tu gusto");
+        var o = el("agDraftOut");
+        if (o && r.tips && r.tips.length) o.textContent = "💡 " + r.tips.join(" · ");
+      });
+    };
     Array.prototype.forEach.call(document.querySelectorAll("#ucChips .chip"), function (c) {
       c.onclick = function () {
         var uid = c.getAttribute("data-uid"), i = S.usecases.indexOf(uid);
@@ -4309,7 +4382,7 @@
   var DASH = { polling: false, tries: 0 };
 
   function secDash() {
-    return '<div id="dashAlert"></div>' +
+    return '<div id="dashAlert"></div><div id="dashRoutines"></div><div id="dashPlan"></div><div id="dashSummary"></div>' +
       '<div id="dashSession" class="card pad"><span class="muted small">Comprobando…</span></div>' +
       '<h2>Tus agentes</h2>' +
       '<div id="dashAgents"><span class="muted small">Comprobando…</span></div>' +
@@ -4396,7 +4469,103 @@
     if (b) b.onclick = startLogin;
   }
 
+  // A routine that failed this week, on the first page, in plain words. Most owners
+  // never open the routines tab; a run that broke at 4 a.m. has to come and find them.
+  function paintDashRoutines() {
+    api("cron/list", {}).then(function (st) {
+      var box = el("dashRoutines");
+      if (!box || !st || !st.ok) return;
+      var week = Date.now() - 8 * 86400000, rows = [];
+      (st.agents || []).forEach(function (a) {
+        (a.jobs || []).forEach(function (j) {
+          var t = Date.parse(j.last_run || "");
+          if (j.why && j.enabled && !isNaN(t) && t > week) rows.push([a, j]);
+        });
+      });
+      if (!rows.length) { box.innerHTML = ""; return; }
+      box.innerHTML = '<div class="card pad" style="margin-bottom:12px">' +
+        '<b>⚠️ ' + (rows.length === 1 ? "Una rutina falló" : rows.length + " rutinas fallaron") +
+        ' esta semana</b>' +
+        rows.map(function (p) {
+          return '<div style="margin-top:10px"><div class="small"><b>' + esc(p[1].name) +
+            '</b> <span class="muted">· ' + esc(p[0].name) + '</span></div>' +
+            cjWhy(p[1], p[0].profile || p[0].slug) + '</div>';
+        }).join("") + '</div>';
+      wireWhy(box, paintDashRoutines);
+    }).catch(function () {});
+  }
+
+  // How much of the plan is left, before it runs out (plan_usage.py). Two bars - the
+  // five hours and the week - because those are the two walls an owner actually hits.
+  function planBar(label, w, warn, high) {
+    if (!w || w.pct == null) return "";
+    var pct = Math.round(w.pct), lvl = pct >= high ? "err" : (pct >= warn ? "warn" : "ok");
+    var at = w.resets_at ? new Date(w.resets_at * 1000) : null;
+    var when = at ? at.toLocaleString("es-MX", { weekday: "short", hour: "numeric",
+      minute: "2-digit" }) : "";
+    return '<div class="planrow"><div class="row small" style="justify-content:space-between">' +
+      '<span>' + esc(label) + '</span><b>' + pct + ' % usado</b></div>' +
+      '<div class="planbar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
+      pct + '" aria-label="' + esc(label) + '"><i class="' + lvl + '" style="width:' +
+      Math.max(2, Math.min(100, pct)) + '%"></i></div>' +
+      (when ? '<div class="muted small">Se libera: ' + esc(when) + '</div>' : '') + '</div>';
+  }
+
+  function paintPlan() {
+    api("plan/usage", {}).then(function (r) {
+      var box = el("dashPlan");
+      if (!box) return;
+      if (!r || !r.ok || (!r.five_hour && !r.seven_day)) { box.innerHTML = ""; return; }
+      var fh = r.five_hour || {}, wk = r.seven_day || {};
+      var hi = Math.max(fh.pct || 0, wk.pct || 0);
+      var tip = hi >= r.high_pct
+        ? '<div class="callout warn small" style="margin-top:8px">Te queda poco. Lo pesado ' +
+          '(informes largos, revisar muchos archivos) mejor después de que se libere. Las ' +
+          'rutinas marcadas «Puede esperar» se mueven solas.</div>'
+        : (hi >= r.warn_pct ? '<div class="muted small" style="margin-top:6px">Vas por buen ' +
+          'camino, pero ya pasaste del ' + r.warn_pct + ' %.</div>' : '');
+      box.innerHTML = '<div class="card pad" style="margin-bottom:12px"><b>Tu plan de Claude</b>' +
+        planBar("Límite de 5 horas", r.five_hour, r.warn_pct, r.high_pct) +
+        planBar("Límite semanal", r.seven_day, r.warn_pct, r.high_pct) + tip +
+        (r.stale && r.age ? '<div class="muted small">Lectura de hace ' +
+          Math.round(r.age / 60) + ' min.</div>' : '') + '</div>';
+    }).catch(function () {});
+  }
+
+  // The owner's Monday summary (weekly_summary.py): shown for the week it covers, with
+  // its switch and a "how is this week going" preview.
+  function paintSummary() {
+    api("summary/get", {}).then(function (r) {
+      var box = el("dashSummary");
+      if (!box || !r || !r.ok) return;
+      var last = r.last, fresh = last && last.made_at &&
+        (Date.now() / 1000 - last.made_at) < 7 * 86400;
+      box.innerHTML = '<div class="card pad" style="margin-bottom:12px">' +
+        (fresh ? '<div class="small" style="white-space:pre-wrap">' + esc(last.text) + '</div>'
+               : '<b>📊 Tu resumen semanal</b><div class="muted small">Cada lunes a las 9 ' +
+                 'te cuento qué hicieron tus agentes la semana anterior' +
+                 (r.on ? '.' : ' (apagado).') + '</div>') +
+        '<div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">' +
+        '<button class="btn btn-ghost btn-sm" id="sumPreview">Ver cómo va esta semana</button>' +
+        '<label class="small"><input type="checkbox" id="sumOn"' + (r.on ? " checked" : "") +
+        '> Mandármelo por Telegram cada lunes</label></div>' +
+        '<div id="sumOut" class="small" style="white-space:pre-wrap;margin-top:8px"></div></div>';
+      el("sumOn").onchange = function () {
+        api("summary/set", { on: this.checked }).then(function () { toast("Listo"); });
+      };
+      el("sumPreview").onclick = function () {
+        var o = el("sumOut"); o.textContent = "Contando…";
+        api("summary/preview", {}).then(function (p) {
+          o.textContent = (p && p.text) || "No pude contarlo ahora.";
+        });
+      };
+    }).catch(function () {});
+  }
+
   function loadDash() {
+    paintDashRoutines();
+    paintPlan();
+    paintSummary();
     api("dashboard", { fast: true }).then(paintDash)
       .then(function () { return api("dashboard", {}); })
       .then(paintDash)
@@ -5523,6 +5692,164 @@
     };
   }
 
+  // ── all of Olivaw in one folder (portable.py) ──────────────────────────────────
+  var PORT = { timer: null };
+
+  function secPortable() {
+    return '<div class="card pad"><h3 style="margin-top:0">Hacer un respaldo</h3>' +
+      '<label class="row small" style="gap:8px;align-items:flex-start;margin-bottom:8px">' +
+      '<input type="radio" name="ptMode" value="completo" checked> <span><b>Completo</b> — ' +
+      'para cambiarte de computadora o tenerlo por si acaso. Lleva todo: personalidad, ' +
+      'memoria, conversaciones, rutinas, su carpeta de trabajo (con tu bóveda de Obsidian) y ' +
+      'las llaves de sus canales. <b>Es privado:</b> guárdalo como guardarías tu ' +
+      'computadora.</span></label>' +
+      '<label class="row small" style="gap:8px;align-items:flex-start">' +
+      '<input type="radio" name="ptMode" value="compartir"> <span><b>Para compartir</b> — ' +
+      'sólo la receta de cada agente: quién es, sus habilidades, sus rutinas y sus notas de ' +
+      'trabajo. Sin memoria, sin conversaciones, sin archivos y sin llaves.</span></label>' +
+      '<div id="ptAgents" class="small" style="margin:10px 0"></div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+      '<button class="btn btn-primary btn-sm" id="ptExport">Hacer el respaldo</button>' +
+      '<button class="btn btn-ghost btn-sm" id="ptOpenDest">Abrir la carpeta de respaldos</button>' +
+      '</div><div id="ptDest" class="muted small" style="margin-top:6px"></div></div>' +
+      '<div class="card pad" style="margin-top:14px"><h3 style="margin-top:0">Importar</h3>' +
+      '<div class="small muted">Elige un respaldo de la lista, o pega la ruta de la carpeta ' +
+      'si la copiaste a otro lugar.</div>' +
+      '<div id="ptFound" style="margin:8px 0"></div>' +
+      '<div class="row" style="gap:8px"><input id="ptPath" class="grow" placeholder="' +
+      'C:\\Users\\…\\Olivaw respaldo 2026-12-17 0930">' +
+      '<button class="btn btn-soft btn-sm" id="ptInspect">Revisar</button></div>' +
+      '<div id="ptPlan" style="margin-top:10px"></div></div>' +
+      '<div id="ptJob" style="margin-top:14px"></div>';
+  }
+
+  function ptJob(st) {
+    var box = el("ptJob");
+    if (!box) return;
+    var j = st && st.job;
+    if (!j) { box.innerHTML = ""; return; }
+    if (j.running) {
+      box.innerHTML = '<div class="callout small">⏳ ' + esc(j.step || "Trabajando…") +
+        ' <span class="muted">Puedes seguir usando Olivaw mientras tanto.</span></div>';
+      return;
+    }
+    clearInterval(PORT.timer); PORT.timer = null;
+    if (!j.ok) {
+      box.innerHTML = '<div class="callout err small">' + esc(j.detail || "No se pudo.") + '</div>';
+      return;
+    }
+    var r = j.result || {};
+    if (j.kind === "export") {
+      var mb = Math.max(1, Math.round((r.bytes || 0) / 1048576));
+      box.innerHTML = '<div class="callout small">✅ Listo: ' + (r.files || 0) +
+        ' archivos, ' + mb + ' MB.<br><span class="mono">' + esc(r.path || "") + '</span>' +
+        (r.skipped && r.skipped.length ? '<br><span class="muted">' + r.skipped.length +
+          ' archivo(s) estaban en uso y no se copiaron; el resto está completo.</span>' : '') +
+        '<div style="margin-top:8px"><button class="btn btn-soft btn-sm" id="ptOpenDone">' +
+        'Abrir la carpeta</button></div></div>';
+      var o = el("ptOpenDone");
+      if (o) o.onclick = function () { api("portable/open", { path: r.path }); };
+    } else {
+      box.innerHTML = '<div class="callout small">✅ ' + esc(r.detail || "Importado.") +
+        (r.agents || []).map(function (a) { return '<br>· ' + esc(a.name); }).join("") +
+        (r.kind === "compartir" ? '<br>Conecta sus canales (Telegram, WhatsApp) en la ' +
+          'página de cada uno.' : '<br>Si vienen de otra computadora, apaga Olivaw allá: ' +
+          'dos computadoras con el mismo bot se roban los mensajes.') + '</div>';
+    }
+    loadPortable();
+  }
+
+  function pollPortable() {
+    if (PORT.timer) return;
+    PORT.timer = setInterval(function () {
+      if (!el("ptJob")) { clearInterval(PORT.timer); PORT.timer = null; return; }
+      api("portable/status", {}).then(ptJob);
+    }, 1500);
+  }
+
+  function loadPortable() {
+    api("portable/status", {}).then(function (st) {
+      if (!el("ptAgents") || !st) return;
+      el("ptDest").textContent = "Se guarda en: " + (st.dest || "");
+      el("ptAgents").innerHTML = '<div class="muted" style="margin-bottom:4px">Agentes:</div>' +
+        (st.agents || []).map(function (a) {
+          return '<label style="margin-right:12px"><input type="checkbox" class="ptAg" ' +
+            'value="' + esc(a.slug) + '" checked> ' + esc(a.name) + '</label>';
+        }).join("");
+      el("ptFound").innerHTML = (st.found || []).length
+        ? st.found.map(function (f) {
+            return '<div class="row small" style="gap:8px;margin:4px 0">' +
+              '<button class="btn btn-ghost btn-sm ptPick" data-path="' + esc(f.path) +
+              '">Elegir</button><span><b>' + esc(f.name) + '</b> <span class="muted">· ' +
+              esc((f.agents || []).join(", ")) + '</span></span></div>';
+          }).join("")
+        : '<span class="muted small">Todavía no hay respaldos en la carpeta de siempre.</span>';
+      Array.prototype.forEach.call(document.querySelectorAll(".ptPick"), function (b) {
+        b.onclick = function () { el("ptPath").value = b.getAttribute("data-path"); inspectPortable(); };
+      });
+      ptJob(st);
+      if (st.job && st.job.running) pollPortable();
+    });
+  }
+
+  function inspectPortable() {
+    var path = (el("ptPath").value || "").trim(), box = el("ptPlan");
+    if (!path) return;
+    box.innerHTML = '<span class="muted small">Revisando…</span>';
+    api("portable/inspect", { path: path }).then(function (r) {
+      if (!r || !r.ok) {
+        box.innerHTML = '<div class="callout warn small">' + esc((r && r.detail) ||
+          "No pude leer esa carpeta.") + '</div>';
+        return;
+      }
+      var hasMain = (r.agents || []).some(function (a) { return a.slug === "default"; });
+      box.innerHTML = '<div class="small"><b>' + (r.kind === "compartir"
+        ? "Agentes para compartir" : "Respaldo completo") + '</b> del ' +
+        esc(String(r.created || "").replace("T", " ").slice(0, 16)) + '</div>' +
+        '<ul class="small" style="margin:6px 0 8px 18px;padding:0">' +
+        (r.agents || []).map(function (a) {
+          return '<li>' + esc(a.name || a.slug) + (a.slug === "default"
+            ? ' <span class="muted">— entra como agente nuevo (o reemplaza al principal, abajo)</span>'
+            : (a.renamed ? ' <span class="muted">— ya tienes uno con ese nombre: entra como «' +
+               esc(a.new_slug) + '»</span>' : '')) + '</li>';
+        }).join("") + '</ul>' +
+        (hasMain ? '<label class="small row" style="gap:6px;align-items:flex-start">' +
+          '<input type="checkbox" id="ptReplace"> <span>Que el agente principal del respaldo ' +
+          '<b>reemplace</b> al de esta computadora (lo de ahora se guarda aparte, no se ' +
+          'borra). Úsalo en una computadora recién instalada.</span></label>' : '') +
+        '<div class="muted small" style="margin:6px 0">Nunca se sobrescribe un agente que ya ' +
+        'tengas.</div><button class="btn btn-primary btn-sm" id="ptImport">Importar</button>';
+      el("ptImport").onclick = function () {
+        var rep = el("ptReplace") && el("ptReplace").checked;
+        if (rep && !confirm("¿Reemplazar al agente principal de esta computadora? Lo de " +
+            "ahora se guarda en una carpeta aparte.")) return;
+        this.disabled = true;
+        api("portable/import", { path: path, replace_main: rep }).then(function (s) {
+          if (!s || !s.ok) { toast((s && s.detail) || "No pude empezar"); return; }
+          pollPortable();
+        });
+      };
+    });
+  }
+
+  function ePortable() {
+    loadPortable();
+    el("ptOpenDest").onclick = function () {
+      api("portable/status", {}).then(function (st) { api("portable/open", { path: st.dest }); });
+    };
+    el("ptInspect").onclick = inspectPortable;
+    el("ptExport").onclick = function () {
+      var mode = (document.querySelector('input[name="ptMode"]:checked') || {}).value || "completo";
+      var slugs = Array.prototype.filter.call(document.querySelectorAll(".ptAg"),
+        function (c) { return c.checked; }).map(function (c) { return c.value; });
+      if (!slugs.length) { toast("Elige al menos un agente"); return; }
+      api("portable/export", { mode: mode, slugs: slugs }).then(function (r) {
+        if (!r || !r.ok) { toast((r && r.detail) || "No pude empezar"); return; }
+        pollPortable();
+      });
+    };
+  }
+
   function secBackup() {
     return '<div class="callout small" style="margin-bottom:14px"><b>Qué nunca sale de este ' +
       'equipo:</b> archivos <code>.env</code>, llaves y certificados, bases de datos (ahí ' +
@@ -6029,17 +6356,119 @@
   }
 
   function cjSwitch(job, prof, field, label, title) {
-    var on = field === "clean" ? job.clean : job.only_on_error;
+    var on = field === "clean" ? job.clean
+      : (field === "can_wait" ? job.can_wait : job.only_on_error);
     return '<label class="cjsw" title="' + esc(title) + '">' +
       '<input type="checkbox" class="cjf" data-p="' + esc(prof) + '" data-i="' +
       esc(job.id) + '" data-f="' + field + '"' + (on ? " checked" : "") + '> ' +
       esc(label) + '</label>';
   }
 
+  // A failed run, in plain words, with the two ways out: run it again, or ask a person
+  // with the routine and its error already filled in (routine_help.py). The raw error is
+  // still there, folded, for whoever wants it.
+  function cjWhy(job, prof) {
+    var w = job.why;
+    // A computer that predates the explanations still sends the raw error: show that.
+    if (!w) {
+      return (job.last_status && job.last_status !== "ok" && job.last_error)
+        ? '<div class="small">' + esc(job.last_error) + '</div>' : "";
+    }
+    var raw = job.last_error || job.last_delivery_error || "";
+    return '<div class="callout warn small cjwhy" style="margin-top:6px">' +
+      '<b>' + esc(w.title) + '.</b> ' + esc(w.what) +
+      '<div style="margin-top:4px">' + esc(w.fix) + '</div>' +
+      '<div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">' +
+      '<button class="btn btn-soft btn-sm cjretry" data-p="' + esc(prof) + '" data-i="' +
+      esc(job.id) + '"' + (w.retry ? "" : ' disabled title="' +
+      esc("Todavía no: reintentarla ahora volvería a fallar.") + '"') + '>🔁 Reintentar</button>' +
+      '<button class="btn btn-ghost btn-sm cjhelp" data-p="' + esc(prof) + '" data-i="' +
+      esc(job.id) + '">💬 Pedir ayuda</button></div>' +
+      '<div class="cjhelpbox" style="display:none;margin-top:8px"></div>' +
+      (raw ? '<details style="margin-top:6px"><summary class="muted">Ver el error técnico' +
+        '</summary><div class="small mono" style="white-space:pre-wrap">' + esc(raw) +
+        '</div></details>' : '') +
+      '</div>';
+  }
+
+  // Wired on any container that holds cjWhy boxes: the routines tab and the dashboard.
+  function wireWhy(box, after) {
+    if (!box) return;
+    Array.prototype.forEach.call(box.querySelectorAll(".cjretry"), function (b) {
+      b.onclick = function () {
+        b.disabled = true; b.textContent = "Reintentando…";
+        api("cron/retry", { profile: b.getAttribute("data-p"), id: b.getAttribute("data-i") })
+          .then(function (r) {
+            toast((r && r.detail) || (r && r.ok ? "Listo" : "No pude reintentarla"));
+            if (r && r.ok) { b.textContent = "✅ En camino"; }
+            else { b.disabled = false; b.textContent = "🔁 Reintentar"; }
+            if (after) setTimeout(after, 1500);
+          });
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll(".cjhelp"), function (b) {
+      b.onclick = function () {
+        var wrap = b.closest(".cjwhy"), out = wrap && wrap.querySelector(".cjhelpbox");
+        if (!out) return;
+        if (out.style.display !== "none") { out.style.display = "none"; return; }
+        var body = { profile: b.getAttribute("data-p"), id: b.getAttribute("data-i") };
+        out.style.display = "";
+        out.innerHTML = '<span class="muted">Preparando el mensaje…</span>';
+        api("cron/help", body).then(function (r) {
+          if (!r || !r.ok) {
+            out.innerHTML = esc((r && r.detail) || "No pude prepararlo.");
+            return;
+          }
+          // Shown first, sent only on the second click: nothing about a routine leaves
+          // the computer until the owner has read what it is.
+          out.innerHTML = '<div class="muted">Esto es lo que le llega a soporte:</div>' +
+            '<div class="small mono" style="white-space:pre-wrap;margin:6px 0;padding:8px;' +
+            'border:1px solid var(--line);border-radius:8px">' + esc(r.text) + '</div>' +
+            (r.enrolled
+              ? '<button class="btn btn-primary btn-sm cjsend">Enviar y abrir Telegram</button>'
+              : '<div class="muted" style="margin-bottom:6px">Esta computadora no está ' +
+                'conectada con Olivaw HQ, así que lo copio y abro el chat de soporte: ' +
+                'sólo pégalo ahí.</div>' +
+                '<button class="btn btn-primary btn-sm cjcopy">Copiar y abrir Telegram</button>');
+          var send = out.querySelector(".cjsend"), copy = out.querySelector(".cjcopy");
+          if (copy) copy.onclick = function () {
+            try { navigator.clipboard.writeText(r.text); } catch (e) { /* shown anyway */ }
+            window.open(r.bot || TG_SUPPORT, "_blank", "noopener");
+            toast("Copiado: pégalo en el chat de soporte");
+          };
+          if (send) send.onclick = function () {
+            // The tab opens now, inside the click, or the browser blocks it.
+            var w = null;
+            try { w = window.open("", "_blank"); } catch (e) { w = null; }
+            send.disabled = true; send.textContent = "Enviando…";
+            body.send = true;
+            api("cron/help", body).then(function (s) {
+              var link = s && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=[A-Za-z0-9_-]+$/
+                .test(s.link || "") ? s.link : TG_SUPPORT;
+              if (s && s.ok) {
+                out.innerHTML = '✅ ' + esc(s.detail || "Enviado.") +
+                  ' <span class="muted">Te contestamos aquí, en «Ayuda», y por Telegram.</span>';
+                if (w && !w.closed) { try { w.opener = null; } catch (e) {} w.location.href = link; }
+              } else {
+                if (w && !w.closed) w.close();
+                send.disabled = false; send.textContent = "Enviar y abrir Telegram";
+                toast((s && s.detail) || "No pude enviarlo");
+              }
+            });
+          };
+        });
+      };
+    });
+  }
+
   function cjRow(job, prof) {
     var bits = [cjWhen(job.schedule)];
     if (job.where) bits.push("por " + esc(job.where));
     else if (job.deliver === "local") bits.push("sin aviso");
+    if (job.deferred && job.deferred.to) {
+      bits.push("⏸️ movida a las " + esc(String(job.deferred.to).slice(11, 16)) +
+        " por el límite de 5 horas");
+    }
     if (job.last_status) {
       bits.push((job.last_status === "ok" ? "✅ " : "⚠️ ") + esc(job.last_status) +
         (job.last_run ? " · " + esc(String(job.last_run).slice(0, 16).replace("T", " ")) : ""));
@@ -6049,13 +6478,16 @@
       (job.enabled ? "" : ' <span class="tmtag">en pausa</span>') +
       (job.script ? ' <span class="tmtag">script</span>' : "") + '</div>' +
       '<div class="muted small">' + bits.join(" · ") + '</div>' +
-      (job.last_status && job.last_status !== "ok" && job.last_error
-        ? '<div class="small">' + esc(job.last_error) + '</div>' : "") +
+      cjWhy(job, prof) +
       '</div><div class="cjsws">' +
       cjSwitch(job, prof, "clean", "Sin encabezado",
         "Llega sólo el mensaje: sin «Cronjob Response», sin el identificador y sin la " +
         "frase en inglés del final. Si la tarea falla, el encabezado vuelve, porque ahí " +
         "lo que importa es saber cuál falló.") +
+      cjSwitch(job, prof, "can_wait", "Puede esperar",
+        "Si a la hora de la rutina ya usaste casi todo tu límite de 5 horas de Claude, " +
+        "Olivaw la mueve a justo después de que se libere, para que te quede Claude para " +
+        "lo tuyo. Te avisa cuando la mueve.") +
       cjSwitch(job, prof, "only", "Sólo si falla",
         "Cuando la tarea termina bien no te escribe nada. La ejecución y su salida se " +
         "guardan igual: lo que se calla es el aviso.") +
@@ -6123,6 +6555,7 @@
       CRON.st = st;
       box.innerHTML = cronHtml(st, CRON.only);
       wireCron();
+      wireWhy(box, function () { paintCron(); });
     });
   }
 
@@ -6132,7 +6565,9 @@
     Array.prototype.forEach.call(box.querySelectorAll(".cjf"), function (c) {
       c.onchange = function () {
         var body = { profile: c.getAttribute("data-p"), id: c.getAttribute("data-i") };
-        body[c.getAttribute("data-f") === "clean" ? "clean" : "only_on_error"] = c.checked;
+        var f = c.getAttribute("data-f");
+        body[f === "clean" ? "clean" : (f === "can_wait" ? "can_wait" : "only_on_error")] =
+          c.checked;
         c.disabled = true;
         api("cron/flags", body).then(function (r) {
           c.disabled = false;
@@ -7514,6 +7949,7 @@
       if (st && st.ok) {
         META.providers = st.providers || [];
         META.usecases = st.usecases || [];
+        META.starters = st.starters || [];
         META.hermes = st.hermes || {};
         META.agents = st.agents || { default: null, extra: [] };
         META.smtp_providers = st.smtp_providers || [];

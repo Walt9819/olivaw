@@ -50,6 +50,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from winspawn import quiet          # noqa: E402 (needs the path above)
 import usage_limits                 # noqa: E402 (same: lives beside this file)
+try:
+    import plan_usage               # noqa: E402 - the gauge before the wall
+except Exception:  # noqa: BLE001 - a missing gauge must never stop an answer
+    plan_usage = None
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024  # cap materialized images (DoS / memory)
 
@@ -1400,6 +1404,38 @@ def _note_brain_ok():
 
 BRAIN_LABEL = {"claude": "Claude", "codex": "Codex"}
 
+# The 5-hour window this bridge has already warned about. Once per window: a warning on
+# every answer would be read once and then ignored for the rest of the afternoon.
+_WARNED = {"window": None}
+
+
+def _plan_warning(value, now=None):
+    """One line to add to a final answer when the 5-hour window is almost used up, so the
+    owner hears it BEFORE the wall rather than from it. Read from the supervisor's cached
+    reading (plan_usage.py) - the bridge never waits on the network for this. '' when
+    there is nothing to say, the engine is not Claude, or this window was already
+    mentioned. A routine's deliberate silence stays silent."""
+    if plan_usage is None or ENGINE != "claude":
+        return ""
+    if (value or "").lstrip().startswith("[SILENT]"):
+        return ""
+    try:
+        r = plan_usage.cached(_install_dir(), os.environ.get("CLAUDE_CONFIG_DIR") or None,
+                              now=now)
+    except Exception:  # noqa: BLE001
+        return ""
+    w = r.get("five_hour") or {}
+    pct, resets = w.get("pct"), w.get("resets_at")
+    if pct is None or pct < plan_usage.HIGH_PCT or r.get("stale") or not resets:
+        return ""
+    if _WARNED["window"] == resets:
+        return ""
+    _WARNED["window"] = resets
+    at = usage_limits.when({"resets_at": resets, "tz": ""}, now)
+    return (u"\n\n⚠️ Aviso de Olivaw: ya usaste el %d %% de tu límite de 5 horas de "
+            u"Claude; se libera %s. Si tienes algo pesado que pedirme, conviene esperar a "
+            u"esa hora." % (int(round(pct)), at))
+
 
 # Models that have errored as permanently unavailable (e.g. retired/removed) this
 # process. Once a model lands here we route straight to the fallback, so when Fable
@@ -1869,6 +1905,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not value.strip():
                     # Honest fallback — never a fake success like "Listo.".
                     value = "No pude generar una respuesta esta vez. Puedes reformular?"
+                elif not limited:
+                    value += _plan_warning(value)
                 if stream:
                     self._stream_content(cid, created, value, usage)
                 else:

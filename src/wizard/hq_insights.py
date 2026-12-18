@@ -322,24 +322,25 @@ def _prompt(d):
 
 # ── the local brain ───────────────────────────────────────────────────────────
 
-def run_local(prompt, install_dir):
+def run_local(prompt, install_dir, system=None, timeout=None):
     """One tool-less turn of this machine's brain. Returns the text, or raises."""
     from . import rescue  # noqa: PLC0415
     engine = rescue.configured_engine(install_dir)
     exe = rescue.engine_exe(engine, install_dir)
     if not exe:
         raise RuntimeError("no brain installed")
-    system = ("Analizas el uso de una herramienta y respondes sólo JSON. Nunca incluyes "
-              "datos personales.")
+    system = system or ("Analizas el uso de una herramienta y respondes sólo JSON. Nunca "
+                        "incluyes datos personales.")
+    timeout = timeout or TIMEOUT
     if engine == "codex":
         text, _u, _s = rescue.codex_engine.run(prompt, system=system, persist=False,
-                                               workspace=install_dir, timeout=TIMEOUT)
+                                               workspace=install_dir, timeout=timeout)
         return text or ""
     cmd = [exe, "-p", "--tools", "", "--output-format", "json", "--strict-mcp-config",
            "--mcp-config", rescue.EMPTY_MCP, "--no-session-persistence",
            "--append-system-prompt", system]
     p = subprocess.run(cmd, **quiet(input=prompt.encode("utf-8"), capture_output=True,
-                                    timeout=TIMEOUT, cwd=install_dir, shell=False))
+                                    timeout=timeout, cwd=install_dir, shell=False))
     out = (p.stdout or b"").decode("utf-8", "replace").strip()
     if p.returncode and not out:
         raise RuntimeError("brain failed")

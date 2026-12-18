@@ -171,7 +171,7 @@ def main():
     check("there are two switches, not one",
           'cjSwitch(job, prof, "clean"' in src and 'cjSwitch(job, prof, "only"' in src)
     check("each one sends the field the server reads",
-          '"clean" : "only_on_error"' in src)
+          '"clean" : (f === "can_wait" ? "can_wait" : "only_on_error")' in src)
     check("a job is named by its id and its agent, never by a path the page chose",
           'var body = { profile: c.getAttribute("data-p"), id: c.getAttribute("data-i") };'
           in src)

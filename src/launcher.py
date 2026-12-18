@@ -66,6 +66,10 @@ except Exception:  # noqa: BLE001
     _cronpatch = None
     _cronjobs = None
 try:
+    import plan_usage as _plan
+except Exception:  # noqa: BLE001
+    _plan = None
+try:
     from wizard import context_policy as _ctxpol
 except Exception:  # noqa: BLE001
     _ctxpol = None
@@ -1555,6 +1559,105 @@ _backup_state = {"thread": None}
 _hq_state = {"thread": None}
 
 
+# The plan gauge (plan_usage.py): read every few minutes, off the loop's thread, and
+# used right away to move the routines the owner said can wait.
+PLAN_EVERY_S = 300
+_plan_state = {"thread": None, "last": 0.0}
+
+
+def _plan_accounts():
+    """{config_dir_or_None: [profiles]} for every agent whose brain is Claude. Most
+    machines have one account (every agent shares ~/.claude); an agent with its own
+    CLAUDE_CONFIG_DIR is a separate plan and gets its own reading."""
+    cfg = load_config()
+    default_engine = ((cfg.get("env") or {}).get("OLIVAW_ENGINE") or "claude").strip().lower() or "claude"
+    out = {}
+    if default_engine == "claude":
+        out.setdefault(None, []).append("default")
+    for a in _load_extra_agents():
+        if (a.get("engine") or default_engine).lower() != "claude":
+            continue
+        out.setdefault(a.get("claude_config_dir") or None, []).append(
+            a.get("profile") or a.get("slug"))
+    return out
+
+
+def _maybe_plan_usage():
+    if not _plan or not _cronjobs:
+        return
+    t = _plan_state.get("thread")
+    if t is not None and t.is_alive():
+        return
+    if time.time() - _plan_state["last"] < PLAN_EVERY_S:
+        return
+    _plan_state["last"] = time.time()
+
+    def work():
+        try:
+            for cdir, profiles in _plan_accounts().items():
+                r = _plan.reading(INSTALL_DIR, cdir, max_age=PLAN_EVERY_S - 30)
+                fh = r.get("five_hour")
+                if not fh or r.get("stale"):
+                    continue
+                for prof in profiles:
+                    moved = _cronjobs.defer_if_busy(prof, fh, high_pct=_plan.HIGH_PCT)
+                    for row in moved:
+                        when = str((row.get("deferred") or {}).get("to") or "")[11:16]
+                        log(f"plan: {prof}: moved '{row.get('name')}' to {when} "
+                            f"({int(fh['pct'])}% of the 5-hour window used)")
+                        notify(load_config(),
+                               "⏸️ Moví la rutina «%s» a las %s: ya va el %d %% de tu "
+                               "límite de 5 horas y marcaste que puede esperar. Así te "
+                               "queda Claude para lo tuyo." % (row.get("name"), when,
+                                                               int(fh["pct"])))
+        except Exception as e:  # noqa: BLE001
+            log(f"plan usage check failed: {e}")
+
+    th = threading.Thread(target=work, name="plan-usage", daemon=True)
+    _plan_state["thread"] = th
+    th.start()
+
+
+# The owner's Monday summary (wizard/weekly_summary.py). Checked once a minute at most;
+# the sleep routines always go first, so a Monday that collides just waits.
+_summary_state = {"thread": None, "last": 0.0}
+
+
+def _maybe_weekly_summary():
+    t = _summary_state.get("thread")
+    if t is not None and t.is_alive():
+        return
+    if time.time() - _summary_state["last"] < 60:
+        return
+    _summary_state["last"] = time.time()
+
+    def work():
+        try:
+            from wizard import weekly_summary as _ws  # noqa: PLC0415
+            cfg = load_config()
+
+            def send(text):
+                if not (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")):
+                    return False
+                notify(cfg, text)
+                return True
+            r = _ws.tick(INSTALL_DIR, send)
+            if r and r.get("waiting"):
+                if not _summary_state.get("said_wait"):
+                    log("weekly summary: waiting for the sleep routine to finish")
+                    _summary_state["said_wait"] = True
+            elif r:
+                _summary_state["said_wait"] = False
+                log(f"weekly summary for {r.get('period')}: "
+                    f"{'sent' if r.get('sent') else 'saved (no Telegram)'}")
+        except Exception as e:  # noqa: BLE001
+            log(f"weekly summary failed: {e}")
+
+    th = threading.Thread(target=work, name="weekly-summary", daemon=True)
+    _summary_state["thread"] = th
+    th.start()
+
+
 def _maybe_hq():
     """Olivaw HQ's daily hello - only on a computer the owner enrolled with a code;
     on every other one this is a single missing-file check."""
@@ -1955,6 +2058,8 @@ def main():
             # A file read when nothing is due; see _maybe_backup.
             _maybe_backup()
             _maybe_hq()
+            _maybe_plan_usage()
+            _maybe_weekly_summary()
         except Exception as e:
             log(f"supervisor loop error: {e}")
         time.sleep(15)

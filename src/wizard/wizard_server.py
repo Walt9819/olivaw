@@ -49,7 +49,9 @@ if __package__ in (None, ""):
                         cron_patch, cronjobs, hermes_ctl, image_setup, numbers, obsidian,
                         github_backup, hq, hq_support, olivaw_plugin,
                         pairing, proposals, providers, relay_client, remote, renaming,
-                        rescue, selfcare, session_health, talk, talk_access, talk_turns,
+                        portable, rescue, routine_help, selfcare, session_health,
+                        starters, talk,
+                        talk_access, talk_turns,
                         telegram_health,
                         console_one, usage, vault,
                         telegram_setup, usecases)
@@ -65,6 +67,7 @@ else:
                    obsidian,
                    olivaw_plugin, pairing,
                    proposals, providers, relay_client, remote, renaming, rescue,
+                   portable, routine_help, starters,
                    selfcare, session_health, talk, talk_access, talk_turns,
                    telegram_health, telegram_setup,
                    console_one, usage, vault,
@@ -80,6 +83,7 @@ else:
 from winspawn import CREATE_NEW_PROCESS_GROUP, quiet     # noqa: E402
 import intercom                                          # noqa: E402
 import usage_limits                                      # noqa: E402
+import plan_usage                                        # noqa: E402
 import teams                                             # noqa: E402
 import teams_advisor                                     # noqa: E402
 
@@ -609,6 +613,7 @@ def initial_state():
         # What we recommend, which is a different thing and keeps the badge honest.
         "recommended_provider": providers.DEFAULT_ID,
         "usecases": usecases.public_list(),
+        "starters": starters.public_list(),
         "smtp_providers": channels.SMTP_PROVIDERS,
         "image_options": channels.IMAGE_OPTIONS,
         "google_presets": channels.GOOGLE_PRESETS,
@@ -1033,6 +1038,12 @@ class Handler(BaseHTTPRequestHandler):
                 body.get("token", ""), body.get("chat_id"),
                 "✅ ¡Conexión lista! Soy %s, tu agente. Escríbeme cuando quieras." % name)
 
+        # «Ayúdame a escribirlo»: the owner's own words -> the agent's form, filled in as
+        # a suggestion (agent_helper.py). This computer's brain; nothing is created here.
+        if route == "agent/draft":
+            from . import agent_helper  # noqa: PLC0415
+            return agent_helper.draft(INSTALL_DIR, body.get("text") or "")
+
         if route == "preview-prompt":
             md = config_writer.build_claude_md(
                 body.get("identity", {}), body.get("usecase_ids", []))
@@ -1108,7 +1119,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == "cron/flags":
             res = cronjobs.set_flags(_target_profile(body), body.get("id", ""),
                                      clean=body.get("clean"),
-                                     only_on_error=body.get("only_on_error"))
+                                     only_on_error=body.get("only_on_error"),
+                                     can_wait=body.get("can_wait"))
             # The switches are inert until Hermes' scheduler knows to read them, and the
             # owner has just told us she wants one. Applying it here rather than waiting
             # for the supervisor's next sweep is what makes the checkbox mean something
@@ -1119,6 +1131,92 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:  # noqa: BLE001
                     res["patch"] = {"ok": False, "state": "error", "detail": str(e)}
             return res
+
+        # The owner's Monday summary (weekly_summary.py): the last one, and its switch.
+        if route == "summary/get":
+            from . import weekly_summary  # noqa: PLC0415
+            return {"ok": True, "on": weekly_summary.enabled(INSTALL_DIR),
+                    "last": weekly_summary.load(INSTALL_DIR) or None}
+        if route == "summary/set":
+            from . import weekly_summary  # noqa: PLC0415
+            return weekly_summary.set_enabled(INSTALL_DIR, bool(body.get("on")))
+        if route == "summary/preview":
+            from . import hq_report, weekly_summary  # noqa: PLC0415
+            return dict(weekly_summary.make(INSTALL_DIR,
+                                            hq_report.this_week(time.time())), ok=True)
+
+        # All of Olivaw in one folder, and back (portable.py). Minutes of copying, so it
+        # runs in the background and the page asks how it is going. Computer only: a
+        # phone never starts a copy of the owner's conversations and keys.
+        if route == "portable/status":
+            return dict(portable.status(), found=portable.found(),
+                        dest=portable.default_dest(),
+                        agents=[{"slug": a["slug"], "name": a["name"]}
+                                for a in portable.roster(INSTALL_DIR)])
+        if route == "portable/export":
+            mode = body.get("mode") or "completo"
+            if mode not in portable.MODES:
+                raise ValueError("Tipo de respaldo desconocido.")
+            slugs = body.get("slugs") or None
+            return portable.start("export", portable.export, INSTALL_DIR, mode=mode,
+                                  slugs=slugs)
+        if route == "portable/inspect":
+            return portable.inspect(INSTALL_DIR, str(body.get("path") or "").strip().strip('"'))
+        if route == "portable/import":
+            path = str(body.get("path") or "").strip().strip('"')
+            portable.read_manifest(path)          # refuse a wrong folder now, not later
+            return portable.start("import", portable.import_, INSTALL_DIR, path,
+                                  replace_main=bool(body.get("replace_main")))
+        if route == "portable/open":
+            path = str(body.get("path") or "").strip()
+            # Only a backup folder or the usual place for them: this opens Explorer, and
+            # Explorer will open anything it is pointed at.
+            if path != portable.default_dest():
+                portable.read_manifest(path)
+            os.makedirs(path, exist_ok=True)
+            os.startfile(path)  # noqa: S606 - a folder, checked above
+            return {"ok": True}
+
+        # How much of the plan is used, before it runs out (plan_usage.py). The default
+        # account only - every agent on a normal machine shares it. Asked of Anthropic at
+        # most every two minutes; otherwise the supervisor's last reading.
+        if route == "plan/usage":
+            if _default_engine() != "claude":
+                return {"ok": False, "engine": _default_engine(),
+                        "detail": "El medidor sólo existe para Claude."}
+            r = plan_usage.reading(INSTALL_DIR, None, max_age=120)
+            return dict(r, engine="claude", warn_pct=plan_usage.WARN_PCT,
+                        high_pct=plan_usage.HIGH_PCT)
+
+        # A failed routine, run again now (routine_help.py: what broke, in plain words).
+        if route == "cron/retry":
+            return cronjobs.retry(_target_profile(body), body.get("id", ""))
+
+        # ...or a person at Olivaw HQ, with the routine and its error already filled in.
+        # Without `send` it only returns the text, which the page shows the owner first:
+        # nothing about a routine leaves the computer until they press the button.
+        if route == "cron/help":
+            prof = _target_profile(body)
+            row = cronjobs.find(prof, body.get("id", ""))
+            if not row:
+                raise ValueError("No encontré esa rutina.")
+            name = prof or "default"
+            for a in intercom.roster(INSTALL_DIR):
+                if (a.get("profile") or a.get("slug")) == (prof or "default"):
+                    name = a.get("name") or name
+            text = routine_help.ticket_text(name, row, row.get("why"))
+            out = {"ok": True, "text": text, "enrolled": hq.enrolled(INSTALL_DIR),
+                   "bot": "https://t.me/olivaw_support_bot"}
+            if not body.get("send"):
+                return out
+            res = hq_support.ask(INSTALL_DIR, text)
+            if not res.get("ok"):
+                return dict(out, ok=False, detail=res.get("detail"))
+            out.update(ticket=res.get("ticket"), detail=res.get("detail"))
+            link = hq_support.telegram_link(INSTALL_DIR)
+            if link.get("ok"):
+                out["link"] = link["link"]
+            return out
 
         # The long-term memory has to be readable by a person, not just writable by the agent.
         if route == "obsidian/status":

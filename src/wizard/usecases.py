@@ -132,7 +132,15 @@ USECASES = [
     },
 ]
 
-_BY_ID = {u["id"]: u for u in USECASES}
+# The industry starters (starters.py) are use-cases too, so a picked starter reaches the
+# agent's instructions through the same door as every other ability. Kept out of
+# public_list: the page shows them as their own row, with their own defaults.
+try:
+    from . import starters as _starters
+except ImportError:  # run as a script
+    import starters as _starters  # type: ignore
+_ALL = USECASES + _starters.as_usecases()
+_BY_ID = {u["id"]: u for u in _ALL}
 
 
 def all_usecases():

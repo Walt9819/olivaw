@@ -132,6 +132,9 @@ ROUTES = {
     "intercom/thread": "hablar",
     # routines, and answering what an agent asked permission for
     "cron/flags": "tareas",
+    "cron/retry": "tareas",
+    "plan/usage": "ver",
+    "summary/get": "ver",
     "proposals/decide": "tareas",
     # running them
     "agent/action": "operar",
@@ -183,6 +186,9 @@ NEVER = ("phone/", "provider/", "telegram/", "obsidian/", "rescue/", "workspace/
          # The GitHub link holds a token and decides what leaves this machine; it is set
          # up at the computer, like the key vault, never from a contact point.
          "backup/",
+         # A copy of everything - conversations and channel keys included - is made
+         # and read back at the computer, never started from a phone.
+         "portable/",
          # What leaves for Olivaw HQ, and what HQ may do here: decided at the computer.
          "hq/")
 

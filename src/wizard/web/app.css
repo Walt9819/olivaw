@@ -884,3 +884,9 @@ li.bad .boot-tick{background:var(--warn); border-color:var(--warn); color:#fff;
 .bkcode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:26px;
   letter-spacing:.18em; font-weight:700; margin:10px 0; user-select:all}
 .bklist li:last-child{border-bottom:none !important}
+
+/* the plan gauge (plan_usage.py) */
+.planrow{margin-top:10px}
+.planbar{height:8px;border-radius:4px;background:var(--line-2);overflow:hidden;margin:4px 0}
+.planbar i{display:block;height:100%;border-radius:4px}
+.planbar i.ok{background:var(--ok)} .planbar i.warn{background:var(--warn)} .planbar i.err{background:var(--err)}
