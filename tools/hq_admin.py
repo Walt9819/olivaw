@@ -19,6 +19,20 @@
   python tools/hq_admin.py telegram-contact <chat_id> "Nombre" [--hello TEXTO] [--check]
                                                     (alguien del equipo: el agente le contesta)
 
+  Versiones por etapas (primero el equipo, luego 10 %, 50 %, todos) y vuelta atrás:
+  python tools/hq_admin.py release                  (en qué va: versión, etapa, quién tiene qué)
+  python tools/hq_admin.py release start 1.0.108 [--stable 1.0.107]   (empieza con el equipo)
+  python tools/hq_admin.py release widen 10|50|all
+  python tools/hq_admin.py release rollback [--to 1.0.107]            (todos a la última buena)
+  python tools/hq_admin.py ring ins_... team|none   (esa computadora recibe primero)
+
+  La flota y el soporte:
+  python tools/hq_admin.py fleet [--check]          (cada instalación, sus alertas abiertas)
+  python tools/hq_admin.py support-metrics [--days 30]
+  python tools/hq_admin.py support-mode direct|drafts   (drafts: el agente te pasa borradores)
+  python tools/hq_admin.py support-target 30        (minutos para la primera respuesta)
+  python tools/hq_admin.py kb                       (lo que el agente aprendió de consultas buenas)
+
 The admin token comes from OLIVAW_HQ_ADMIN, or is asked for (never echoed). The URL from
 OLIVAW_HQ_URL, default the deployed worker.
 """
@@ -125,6 +139,16 @@ def readable(b):
     return "\n".join(lines)
 
 
+STAGE_ES = {"team": "solo el equipo", "10": "el 10 % de los clientes",
+            "50": "la mitad de los clientes", "all": "todos"}
+RELEASE_ERRORS = {"stable_required": "la primera vez di cuál es la versión estable "
+                                     "(--stable 1.0.107)",
+                  "not_newer": "esa versión no es más nueva que la estable",
+                  "bad_version": "la versión se escribe así: 1.0.108",
+                  "bad_stage": "la etapa es 10, 50 o all",
+                  "no_rollout": "todavía no hay ninguna versión por etapas"}
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -164,6 +188,23 @@ def main():
     tc.add_argument("name", nargs="?", default="")
     tc.add_argument("--hello", default="")
     tc.add_argument("--check", action="store_true")
+    rl2 = sub.add_parser("release")
+    rl2.add_argument("action", nargs="?", default="", choices=["", "start", "widen", "rollback"])
+    rl2.add_argument("value", nargs="?", default="")
+    rl2.add_argument("--stable", default="")
+    rl2.add_argument("--to", default="")
+    rg = sub.add_parser("ring")
+    rg.add_argument("install")
+    rg.add_argument("ring", choices=["team", "none"])
+    fl = sub.add_parser("fleet")
+    fl.add_argument("--check", action="store_true")
+    sm = sub.add_parser("support-metrics")
+    sm.add_argument("--days", type=int, default=30)
+    smo = sub.add_parser("support-mode")
+    smo.add_argument("mode", nargs="?", default="", choices=["", "direct", "drafts"])
+    st = sub.add_parser("support-target")
+    st.add_argument("minutes", type=int)
+    sub.add_parser("kb")
     rp = sub.add_parser("reply")
     rp.add_argument("ticket")
     rp.add_argument("text")
@@ -237,6 +278,83 @@ def main():
                                                      "status": a.status})
         print("Respondido (%s). %s" % (out["status"], "Le llegó al instante." if out.get("pushed")
                                        else "Le llega con su siguiente conexión."))
+    elif a.cmd == "release":
+        if not a.action:
+            out = call("GET", "/admin/release")
+            ro = out.get("rollout")
+            if not ro:
+                print("Sin versiones por etapas todavía: todos reciben la última de GitHub.")
+            else:
+                print("Versión %s · etapa %s · estable %s · desde %s" % (
+                    ro["version"], STAGE_ES.get(ro["stage"], ro["stage"]), ro["stable"],
+                    when(ro["updated_at"])))
+            print("Quién tiene qué (clientes vistos en 14 días):")
+            for v in out.get("versions") or []:
+                print("  v%-10s %d" % (v["version"] or "?", v["n"]))
+            print("Equipo (reciben primero): %s" % (", ".join(
+                "%s (v%s)" % (t["customer"], t.get("version") or "?")
+                for t in out.get("team") or []) or "nadie"))
+        else:
+            body = {"action": a.action}
+            if a.action == "start":
+                body.update(version=a.value, stable=a.stable)
+            elif a.action == "widen":
+                body["stage"] = a.value
+            elif a.action == "rollback":
+                to = a.to or ""
+                if to and tuple(int(x) for x in to.split(".")) < (1, 0, 107):
+                    sys.exit("No: las versiones anteriores a la 1.0.107 no preguntan a HQ y "
+                             "volverían a subir solas.")
+                if to:
+                    body["to"] = to
+            out = call("POST", "/admin/release", body, soft=True)
+            if not out.get("ok"):
+                sys.exit("No se pudo: %s" % RELEASE_ERRORS.get(out.get("error"), out.get("error")))
+            print("Listo: v%s para %s (estable: %s). Las computadoras lo toman en su próxima "
+                  "revisión (menos de una hora, sin interrumpir a nadie)."
+                  % (out["version"], STAGE_ES.get(out["stage"], out["stage"]), out["stable"]))
+    elif a.cmd == "ring":
+        out = call("POST", "/admin/installs/ring",
+                   {"install": a.install, "ring": "team" if a.ring == "team" else ""})
+        print("Listo: %s %s." % (a.install, "recibe primero" if out["ring"] == "team"
+                                 else "recibe con los demás"))
+    elif a.cmd == "fleet":
+        if a.check:
+            r = call("POST", "/admin/fleet/check", {})
+            print("Revisadas %d. Nuevas: %d. Resueltas: %d." % (r["checked"], len(r["new"]),
+                                                               len(r["cleared"])))
+        out = call("GET", "/admin/fleet")
+        for i in out["installs"]:
+            mark = "🔴" if i["alerts"] else "🟢"
+            print("%s %-26s %-7s v%-8s visto %s  informe %s%s" % (
+                mark, (i["customer"] or "")[:26], i.get("kind") or "", i.get("version") or "?",
+                when(i.get("last_seen")), i.get("last_report") or "—",
+                "  [primero]" if i.get("ring") == "team" else ""))
+            for al in i["alerts"]:
+                print("     · %s desde %s" % (al.get("detail") or al["kind"], when(al["opened_at"])))
+    elif a.cmd == "support-metrics":
+        m = call("GET", "/admin/support/metrics?days=%d" % a.days)
+        print("Últimos %d días: %d consultas, %d respondidas." % (m["days"], m["tickets"],
+                                                                   m["answered"]))
+        if m.get("median_first_answer_min") is not None:
+            print("Primera respuesta: mediana %s min; %s %% dentro de la meta de %d min." % (
+                m["median_first_answer_min"], m["within_target"], m["target_minutes"]))
+        if m.get("rated"):
+            print("¿Te ayudó?: %d respuestas, %s %% sí." % (m["rated"], m["helped_pct"]))
+        print("Base de conocimiento: %d respuestas." % m["kb"])
+    elif a.cmd in ("support-mode", "support-target"):
+        body = ({"key": "support_mode", "value": a.mode} if a.cmd == "support-mode"
+                else {"key": "target_minutes", "value": str(a.minutes)})
+        out = call("POST" if (a.cmd == "support-target" or a.mode) else "GET", "/admin/settings",
+                   body if (a.cmd == "support-target" or a.mode) else None)
+        print("Modo: %s (%s). Meta de primera respuesta: %d min." % (
+            out["support_mode"], "el agente te pasa borradores y tú los apruebas con «ok»"
+            if out["support_mode"] == "drafts" else "el agente contesta directo",
+            out["target_minutes"]))
+    elif a.cmd == "kb":
+        for k in call("GET", "/admin/kb")["kb"]:
+            print("== %s  (usada %d veces)  %s\n   %s\n" % (k["id"], k["uses"], k["question"],
+                                                       k["answer"].replace("\n", "\n   ")))
     elif a.cmd == "recommendations":
         q = "?" + urllib.parse.urlencode({"install": a.install}) if a.install else ""
         for r in call("GET", "/admin/recommendations" + q)["recommendations"]:

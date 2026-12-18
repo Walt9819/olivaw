@@ -39,21 +39,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hq_admin as A  # noqa: E402
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 OVERLAP_S = 120
 
 # table -> (columns in export order, primary key). Tables without a natural key in HQ
 # (append-only logs) are keyed by HQ's rowid, kept as `rid`.
 TABLES = {
     "installs": (["id", "customer", "created_at", "last_seen", "version", "os", "consent",
-                  "revoked_at", "kind"], ["id"]),
+                  "revoked_at", "kind", "ring"], ["id"]),
     "codes": (["code", "customer", "note", "created_at", "expires_at", "used_at", "install_id"],
               ["code"]),
     "reports": (["install_id", "period", "received_at", "body"], ["install_id", "period"]),
     "recommendations": (["id", "install_id", "created_at", "title", "body", "delivered_at",
                          "answer", "comment", "answered_at"], ["id"]),
-    "tickets": (["id", "install_id", "created_at", "updated_at", "status", "subject", "channel"],
-                ["id"]),
+    "tickets": (["id", "install_id", "created_at", "updated_at", "status", "subject", "channel",
+                 "first_answer_at", "rating", "rated_at"], ["id"]),
+    # The fleet's alerts (worker.js: fleetCheck) and what support learned (kb).
+    "alerts": (["rid", "install_id", "kind", "opened_at", "detail", "cleared_at", "told_at"],
+               ["rid"]),
+    "kb": (["id", "created_at", "question", "answer", "tags", "source", "uses", "retired_at"],
+           ["id"]),
     "ticket_messages": (["id", "ticket_id", "at", "who", "text", "delivered_at"], ["id"]),
     "support_calls": (["rid", "install_id", "at", "route", "ok", "error"], ["rid"]),
     "fix_events": (["rid", "install_id", "at", "ref", "route", "decision", "ok", "detail"], ["rid"]),
@@ -66,7 +71,8 @@ CREATE TABLE IF NOT EXISTS installs (
   last_seen INTEGER, version TEXT, os TEXT,
   consent TEXT,                -- JSON: {"reports","support_read","support_fix","preapproved":[]}
   revoked_at INTEGER,
-  kind TEXT NOT NULL DEFAULT 'cliente');   -- 'cliente', or 'equipo' (Olivaw team, via Telegram)
+  kind TEXT NOT NULL DEFAULT 'cliente',    -- 'cliente', or 'equipo' (Olivaw team, via Telegram)
+  ring TEXT NOT NULL DEFAULT '');          -- 'team': gets a new version first
 CREATE TABLE IF NOT EXISTS codes (
   code TEXT PRIMARY KEY, customer TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL, used_at INTEGER, install_id TEXT);
@@ -82,7 +88,17 @@ CREATE TABLE IF NOT EXISTS recommendations (
 CREATE TABLE IF NOT EXISTS tickets (
   id TEXT PRIMARY KEY, install_id TEXT NOT NULL, created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL, status TEXT NOT NULL, subject TEXT NOT NULL,
-  channel TEXT NOT NULL DEFAULT 'consola');
+  channel TEXT NOT NULL DEFAULT 'consola',
+  first_answer_at INTEGER,     -- response time
+  rating INTEGER, rated_at INTEGER);   -- «¿Te ayudó?»: 1 yes, 0 no
+CREATE TABLE IF NOT EXISTS alerts (
+  rid INTEGER PRIMARY KEY, install_id TEXT NOT NULL,
+  kind TEXT NOT NULL,          -- silent | no_report | old_version | failures | limits
+  opened_at INTEGER NOT NULL, detail TEXT, cleared_at INTEGER, told_at INTEGER);
+CREATE TABLE IF NOT EXISTS kb (
+  id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, question TEXT NOT NULL,
+  answer TEXT NOT NULL, tags TEXT, source TEXT, uses INTEGER NOT NULL DEFAULT 0,
+  retired_at INTEGER);
 CREATE TABLE IF NOT EXISTS ticket_messages (
   id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, at INTEGER NOT NULL,
   who TEXT NOT NULL, text TEXT NOT NULL, delivered_at INTEGER);
@@ -174,11 +190,21 @@ def connect(path=None):
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA synchronous=NORMAL")
     c.execute("PRAGMA foreign_keys=OFF")
-    # Schema 1 mirrors had no installs.kind; the next sync fills it in (the overlap re-reads).
-    cols = [r[1] for r in c.execute("PRAGMA table_info(installs)")]
-    if cols and "kind" not in cols:
-        c.execute("ALTER TABLE installs ADD COLUMN kind TEXT NOT NULL DEFAULT 'cliente'")
-        c.execute("DELETE FROM _sync WHERE tbl = 'installs'")
+    # An older mirror lacks some columns: add them, and forget that table's cursor so the
+    # next sync reads it again from the start and fills them in.
+    for tbl, extra in (("installs", (("kind", "TEXT NOT NULL DEFAULT 'cliente'"),
+                                     ("ring", "TEXT NOT NULL DEFAULT ''"))),
+                       ("tickets", (("first_answer_at", "INTEGER"), ("rating", "INTEGER"),
+                                    ("rated_at", "INTEGER")))):
+        cols = [r[1] for r in c.execute("PRAGMA table_info(%s)" % tbl)]
+        missing = [(n, t) for n, t in extra if cols and n not in cols]
+        for n, t in missing:
+            c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, n, t))
+        if missing:
+            try:
+                c.execute("DELETE FROM _sync WHERE tbl = ?", (tbl,))
+            except sqlite3.OperationalError:
+                pass
     c.executescript(SCHEMA)
     c.execute("INSERT OR REPLACE INTO _meta (key, value) VALUES ('schema_version', ?)",
               (str(SCHEMA_VERSION),))

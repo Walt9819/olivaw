@@ -139,7 +139,7 @@ def compose(report, names, previous=None):
                          % ("Más trabajo" if ch > 0 else "Menos trabajo", round(ch)))
     if rt.get("failed"):
         lines.append("")
-        lines.append("⚠️ %s %s. En Olivaw → Inicio te digo qué pasó y puedes reintentarlas "
+        lines.append("⚠️ %s %s. En Olivaw → Panel te digo qué pasó y puedes reintentarlas "
                      "con un clic." % (_n(rt["failed"]), "rutina falló" if rt["failed"] == 1
                                        else "rutinas fallaron"))
     lim = report.get("limits") or {}

@@ -40,6 +40,34 @@ export default {
       switch (route) {
         case "GET /v1/ping":
           return json({ ok: true, service: "olivaw-hq", time: now() });
+        case "GET /v1/release":
+          return await release(request, env, url);
+        case "POST /v1/support/tickets/rate":
+          return await signed(request, env, url, rateTicket);
+        case "GET /admin/release":
+        case "POST /admin/release":
+          return await admin(request, env, releaseAdmin);
+        case "POST /admin/installs/ring":
+          return await admin(request, env, setRing);
+        case "GET /admin/fleet":
+          return await admin(request, env, fleet);
+        case "POST /admin/fleet/check":
+          return await admin(request, env, async (r, e) => json(await fleetCheck(e)));
+        case "GET /admin/support/metrics":
+          return await admin(request, env, (r, e) => supportMetrics(r, e, url));
+        case "GET /admin/settings":
+        case "POST /admin/settings":
+          return await admin(request, env, settingsAdmin);
+        case "GET /admin/kb":
+          return await admin(request, env, kbList);
+        case "POST /admin/kb":
+          return await admin(request, env, kbAdd);
+        case "GET /admin/kb/pending":
+          return await admin(request, env, kbPending);
+        case "POST /admin/kb/used":
+          return await admin(request, env, kbUsed);
+        case "POST /admin/tickets/draft":
+          return await admin(request, env, hqDraft);
         case "POST /v1/enroll":
           return await enroll(request, env);
         case "POST /v1/hello":
@@ -105,6 +133,13 @@ export default {
       console.log(JSON.stringify({ event: "error", route: url.pathname, message: String(e).slice(0, 200) }));
       return json({ ok: false, error: "internal" }, 500);
     }
+  },
+
+  // Every quarter hour (wrangler.toml [triggers]): the fleet's health and late tickets.
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(fleetCheck(env).then((r) => log("fleet_check", {
+      checked: r.checked, new: r.new.length, cleared: r.cleared.length, late: r.late }))
+      .catch((e) => log("fleet_error", { message: String(e).slice(0, 200) })));
   },
 };
 
@@ -345,12 +380,16 @@ async function supportStatus(request, env, url) {
 const EXPORT = {
   codes: ["code, customer, note, created_at, expires_at, used_at, install_id",
           "MAX(created_at, COALESCE(used_at, 0))"],
-  installs: ["id, customer, created_at, last_seen, version, os, consent, revoked_at, kind",
+  installs: ["id, customer, created_at, last_seen, version, os, consent, revoked_at, kind, ring",
              "MAX(created_at, COALESCE(last_seen, 0), COALESCE(revoked_at, 0))"],
   reports: ["install_id, period, received_at, body", "received_at"],
   recommendations: ["id, install_id, created_at, title, body, delivered_at, answer, comment, answered_at",
                     "MAX(created_at, COALESCE(delivered_at, 0), COALESCE(answered_at, 0))"],
-  tickets: ["id, install_id, created_at, updated_at, status, subject, channel", "updated_at"],
+  tickets: ["id, install_id, created_at, updated_at, status, subject, channel, first_answer_at, rating, rated_at",
+            "MAX(updated_at, COALESCE(rated_at, 0))"],
+  alerts: ["install_id, kind, opened_at, detail, cleared_at, told_at",
+           "MAX(opened_at, COALESCE(cleared_at, 0))"],
+  kb: ["id, created_at, question, answer, tags, source, uses, retired_at", "created_at"],
   ticket_messages: ["id, ticket_id, at, who, text, delivered_at", "MAX(at, COALESCE(delivered_at, 0))"],
   support_calls: ["install_id, at, route, ok, error", "at"],
   fix_events: ["install_id, at, ref, route, decision, ok, detail", "at"],
@@ -511,6 +550,16 @@ async function deliverHq(env, t, text, status) {
   }
   await env.DB.prepare("UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?")
     .bind(status, now(), tid).run();
+  if (text) {
+    await env.DB.prepare(
+      "UPDATE tickets SET first_answer_at = COALESCE(first_answer_at, ?), draft = NULL WHERE id = ?")
+      .bind(now(), tid).run();
+    // "¿Te ayudó?" once per ticket, under its first real answer.
+    if (status === "respondido" || status === "cerrado") {
+      const r = await env.DB.prepare("SELECT rating_asked_at FROM tickets WHERE id = ?").bind(tid).first();
+      if (r && !r.rating_asked_at) await askRating(env, t);
+    }
+  }
   return { message: mid, pushed };
 }
 
@@ -587,6 +636,7 @@ async function tgWebhook(request, env) {
   // re-deliver the same message over and over.
   try {
     if (upd && upd.message) await tgMessage(env, upd.message);
+    if (upd && upd.callback_query) await tgCallback(env, upd.callback_query);
   } catch (e) {
     log("tg_error", { where: "webhook", message: String(e).slice(0, 200) });
   }
@@ -621,7 +671,9 @@ async function tgMessage(env, msg) {
       const t = await env.DB.prepare(
         "SELECT id, install_id, subject, channel FROM tickets WHERE id = ?").bind(rel.ticket_id).first();
       if (t) {
-        const out = await deliverHq(env, t, text, "respondido");
+        const d = await env.DB.prepare("SELECT draft FROM tickets WHERE id = ?").bind(t.id).first();
+        const useDraft = d && d.draft && OK_WORDS.has(text.toLowerCase().replace(/[.!¡]/g, "").trim());
+        const out = await deliverHq(env, t, useDraft ? d.draft : text, "respondido");
         await tgSend(env, chat, out.pushed ? "Enviado al cliente." :
           "Guardado en la consulta; le llega con su próxima conexión.");
         return;
@@ -695,7 +747,7 @@ async function tgSetup(env, url) {
   }
   const hook = await tg(env, "setWebhook", {
     url: url.origin + "/tg/webhook", secret_token: env.TG_WEBHOOK_SECRET,
-    allowed_updates: ["message"], drop_pending_updates: false });
+    allowed_updates: ["message", "callback_query"], drop_pending_updates: false });
   await tg(env, "setMyCommands", { commands: [
     { command: "start", description: "Empezar" },
     { command: "desconectar", description: "Desconectar este chat de tu Olivaw" }] });
@@ -856,6 +908,415 @@ export class SupportLine {
     try { ws.close(1011, "error"); } catch (_) { /* gone */ }
   }
 }
+
+// ── staged releases (rollout) ────────────────────────────────────────────────
+//
+// A new version reaches the team first, then 10 % of customers, then half, then everyone -
+// and one command puts everyone back on the last version that was good. Every Olivaw asks
+// GET /v1/release which version it should be running; the answer is not a secret, so it
+// needs no signature, and an install that is not enrolled asks with a random bucket of its
+// own. An enrolled install's bucket is derived from its id here, so it cannot pick its ring.
+
+const STAGES = ["team", "10", "50", "all"];
+const STAGE_PCT = { team: 0, "10": 10, "50": 50, all: 100 };
+const VERSION_RE = /^\d{1,4}\.\d{1,5}\.\d{1,6}$/;
+
+function vcmp(a, b) {
+  const x = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  const y = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
+  }
+  return 0;
+}
+
+async function bucketOf(id) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("ring:" + id)));
+  return ((d[0] << 8) | d[1]) % 100;
+}
+
+async function releaseFor(env, id, bucket) {
+  const r = await env.DB.prepare("SELECT version, stage, stable FROM rollout WHERE id = 1").first();
+  if (!r) return { version: null, stage: null };
+  let team = false, b = Number.isInteger(bucket) && bucket >= 0 && bucket < 100 ? bucket : 99;
+  if (id) {
+    const inst = await env.DB.prepare("SELECT kind, ring, revoked_at FROM installs WHERE id = ?")
+      .bind(id).first();
+    if (inst && !inst.revoked_at) {
+      team = inst.kind === "equipo" || inst.ring === "team";
+      b = await bucketOf(id);
+    }
+  }
+  const pct = STAGE_PCT[r.stage] ?? 0;
+  const newer = team || pct >= 100 || b < pct;
+  return { version: newer ? r.version : r.stable, stage: r.stage, ring: team ? "team" : "" };
+}
+
+async function release(request, env, url) {
+  const id = String(url.searchParams.get("id") || "").slice(0, 40);
+  const b = parseInt(url.searchParams.get("b") || "", 10);
+  const out = await releaseFor(env, /^ins_[0-9a-f]{20}$/.test(id) ? id : "", b);
+  return json({ ok: true, ...out, time: now() });
+}
+
+async function releaseAdmin(request, env) {
+  if (request.method === "GET") return releaseStatus(env);
+  const body = (await readJson(request)) || {};
+  const cur = await env.DB.prepare("SELECT * FROM rollout WHERE id = 1").first();
+  const action = String(body.action || "");
+  let next;
+  if (action === "start") {
+    const v = String(body.version || "");
+    if (!VERSION_RE.test(v)) return json({ ok: false, error: "bad_version" }, 400);
+    let stable;
+    if (!cur) {
+      stable = String(body.stable || "");
+      if (!VERSION_RE.test(stable)) return json({ ok: false, error: "stable_required" }, 400);
+    } else {
+      stable = cur.stage === "all" ? cur.version : cur.stable;
+    }
+    if (vcmp(v, stable) <= 0) return json({ ok: false, error: "not_newer", stable }, 400);
+    next = { version: v, stage: "team", stable };
+  } else if (action === "widen") {
+    if (!cur) return json({ ok: false, error: "no_rollout" }, 400);
+    const stage = String(body.stage || "");
+    if (!STAGES.includes(stage)) return json({ ok: false, error: "bad_stage", stages: STAGES }, 400);
+    next = { version: cur.version, stage, stable: stage === "all" ? cur.version : cur.stable };
+  } else if (action === "rollback") {
+    if (!cur) return json({ ok: false, error: "no_rollout" }, 400);
+    const to = String(body.to || cur.stable);
+    if (!VERSION_RE.test(to)) return json({ ok: false, error: "bad_version" }, 400);
+    next = { version: to, stage: "all", stable: to };
+  } else {
+    return json({ ok: false, error: "bad_action", actions: ["start", "widen", "rollback"] }, 400);
+  }
+  await env.DB.prepare(
+    "INSERT INTO rollout (id, version, stage, stable, updated_at, note) VALUES (1, ?, ?, ?, ?, ?) " +
+    "ON CONFLICT(id) DO UPDATE SET version = excluded.version, stage = excluded.stage, " +
+    "stable = excluded.stable, updated_at = excluded.updated_at, note = excluded.note")
+    .bind(next.version, next.stage, next.stable, now(), short(body.note, 300) || null).run();
+  await env.DB.prepare(
+    "INSERT INTO rollout_log (at, action, version, stage, stable) VALUES (?, ?, ?, ?, ?)")
+    .bind(now(), action, next.version, next.stage, next.stable).run();
+  log("rollout", { action, ...next });
+  return json({ ok: true, action, ...next, previous: cur || null });
+}
+
+async function releaseStatus(env) {
+  const r = await env.DB.prepare("SELECT * FROM rollout WHERE id = 1").first();
+  const rows = (await env.DB.prepare(
+    "SELECT version, COUNT(*) AS n FROM installs WHERE revoked_at IS NULL AND kind = 'cliente' " +
+    "AND last_seen > ? GROUP BY version ORDER BY version").bind(now() - 14 * 86400).all()).results || [];
+  const team = (await env.DB.prepare(
+    "SELECT id, customer, version FROM installs WHERE revoked_at IS NULL AND (ring = 'team' OR kind = 'equipo')")
+    .all()).results || [];
+  const logRows = (await env.DB.prepare(
+    "SELECT * FROM rollout_log ORDER BY at DESC LIMIT 20").all()).results || [];
+  return json({ ok: true, rollout: r || null, versions: rows, team, log: logRows });
+}
+
+async function setRing(request, env) {
+  const b = (await readJson(request)) || {};
+  const ring = b.ring === "team" ? "team" : "";
+  const r = await env.DB.prepare("UPDATE installs SET ring = ? WHERE id = ?")
+    .bind(ring, String(b.install || "")).run();
+  if (!r.meta || !r.meta.changes) return json({ ok: false, error: "not_found" }, 404);
+  return json({ ok: true, install: b.install, ring });
+}
+
+// ── the fleet's health ───────────────────────────────────────────────────────
+//
+// Every quarter hour (the cron trigger), each customer install is looked at for the
+// problems that turn into a complaint if nobody notices them first: a computer that went
+// quiet, a weekly report that did not arrive, a version left behind, routines starting to
+// fail, the plan running out week after week. A problem is told to you on Telegram ONCE,
+// when it appears; it stays open in /admin/fleet until it clears by itself.
+
+const SILENT_S = 3 * 86400;
+const OLD_VERSION_GRACE_S = 3 * 86400;
+
+function lastFullWeek(t) {
+  // ISO week of (t - 7 days), in UTC.
+  const d = new Date((t - 7 * 86400) * 1000);
+  const day = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - day + 3);
+  const y = d.getUTCFullYear();
+  const jan4 = new Date(Date.UTC(y, 0, 4));
+  const w = 1 + Math.round(((d - jan4) / 86400000 - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7);
+  return y + "-W" + String(w).padStart(2, "0");
+}
+
+function rate(rep) {
+  const rt = (rep && rep.routines) || {};
+  return rt.runs ? (rt.failed || 0) / rt.runs : null;
+}
+
+async function problemsOf(env, inst, roll, t) {
+  const out = [];
+  const consent = safeJson(inst.consent) || {};
+  if (!inst.last_seen || inst.last_seen < t - SILENT_S) {
+    const days = inst.last_seen ? Math.floor((t - inst.last_seen) / 86400) : null;
+    out.push({ kind: "silent", detail: days === null ? "nunca se ha conectado" : "sin señal hace " + days + " días" });
+  }
+  if (roll && inst.version && vcmp(inst.version, roll.stable) < 0 && roll.updated_at < t - OLD_VERSION_GRACE_S) {
+    out.push({ kind: "old_version", detail: "en la " + inst.version + " (la estable es " + roll.stable + ")" });
+  }
+  const reps = (await env.DB.prepare(
+    "SELECT period, body FROM reports WHERE install_id = ? ORDER BY period DESC LIMIT 2").bind(inst.id).all()).results || [];
+  const weekday = new Date(t * 1000).getUTCDay();          // Tuesday onwards: Monday's report is due
+  if (consent.reports && (weekday === 0 || weekday >= 2)) {
+    const want = lastFullWeek(t);
+    if (!reps.length || reps[0].period < want) {
+      out.push({ kind: "no_report", detail: "no llegó el informe de la " + want });
+    }
+  }
+  if (reps.length) {
+    const a = safeJson(reps[0].body) || {}, b = reps[1] ? safeJson(reps[1].body) || {} : null;
+    const ra = rate(a), rb = rate(b);
+    const runs = ((a.routines || {}).runs) || 0;
+    if (ra !== null && runs >= 8 && ra >= 0.25 && (rb === null || ra - rb >= 0.10)) {
+      out.push({ kind: "failures", detail: Math.round(ra * 100) + " % de rutinas fallidas en la " + reps[0].period +
+        (rb !== null ? " (antes " + Math.round(rb * 100) + " %)" : "") });
+    }
+    const hits = Object.values(a.limits || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+    if (hits >= 5) out.push({ kind: "limits", detail: hits + " veces al límite del plan en la " + reps[0].period });
+  }
+  return out;
+}
+
+const ALERT_WORDS = { silent: "🔌", no_report: "📭", old_version: "🧓", failures: "⚠️", limits: "⏸️" };
+
+async function fleetCheck(env, t = now(), tell = true) {
+  const roll = await env.DB.prepare("SELECT * FROM rollout WHERE id = 1").first();
+  const installs = (await env.DB.prepare(
+    "SELECT id, customer, last_seen, version, consent FROM installs WHERE revoked_at IS NULL AND kind = 'cliente'")
+    .all()).results || [];
+  const fresh = [], cleared = [];
+  for (const inst of installs) {
+    const probs = await problemsOf(env, inst, roll, t);
+    const open = (await env.DB.prepare(
+      "SELECT rowid AS rid, kind FROM alerts WHERE install_id = ? AND cleared_at IS NULL").bind(inst.id).all()).results || [];
+    const openKinds = new Set(open.map((a) => a.kind));
+    const nowKinds = new Set(probs.map((p) => p.kind));
+    for (const p of probs) {
+      if (openKinds.has(p.kind)) continue;
+      await env.DB.prepare("INSERT INTO alerts (install_id, kind, opened_at, detail) VALUES (?, ?, ?, ?)")
+        .bind(inst.id, p.kind, t, p.detail).run();
+      fresh.push({ customer: inst.customer, install: inst.id, ...p });
+    }
+    for (const a of open) {
+      if (nowKinds.has(a.kind)) continue;
+      await env.DB.prepare("UPDATE alerts SET cleared_at = ? WHERE rowid = ?").bind(t, a.rid).run();
+      cleared.push({ customer: inst.customer, kind: a.kind });
+    }
+  }
+  let told = false;
+  if (tell && fresh.length) {
+    told = await tellOwner(env, "🩺 Olivaw HQ — la flota:\n" + fresh.map((f) =>
+      (ALERT_WORDS[f.kind] || "•") + " " + f.customer + ": " + f.detail).join("\n") +
+      "\n\nDetalle: hq_admin.py fleet");
+    if (told) {
+      for (const f of fresh) {
+        await env.DB.prepare("UPDATE alerts SET told_at = ? WHERE install_id = ? AND kind = ? AND cleared_at IS NULL")
+          .bind(t, f.install, f.kind).run();
+      }
+    }
+  }
+  const late = await lateTickets(env, t, tell);
+  return { ok: true, checked: installs.length, new: fresh, cleared, told, late };
+}
+
+async function fleet(request, env) {
+  const t = now();
+  const roll = await env.DB.prepare("SELECT * FROM rollout WHERE id = 1").first();
+  const installs = (await env.DB.prepare(
+    "SELECT id, customer, last_seen, version, kind, ring, consent FROM installs WHERE revoked_at IS NULL ORDER BY customer")
+    .all()).results || [];
+  const rows = [];
+  for (const inst of installs) {
+    const open = (await env.DB.prepare(
+      "SELECT kind, opened_at, detail FROM alerts WHERE install_id = ? AND cleared_at IS NULL").bind(inst.id).all()).results || [];
+    const last = await env.DB.prepare(
+      "SELECT period, body FROM reports WHERE install_id = ? ORDER BY period DESC LIMIT 1").bind(inst.id).first();
+    const rep = last ? safeJson(last.body) || {} : {};
+    rows.push({ id: inst.id, customer: inst.customer, kind: inst.kind, ring: inst.ring,
+                version: inst.version, last_seen: inst.last_seen, alerts: open,
+                last_report: last ? last.period : null,
+                messages: ((rep.totals || {}).messages) || 0,
+                failure_rate: rate(rep), health: open.length ? "red" : "green" });
+  }
+  return json({ ok: true, time: t, rollout: roll || null, installs: rows });
+}
+
+// ── support that learns ──────────────────────────────────────────────────────
+
+const RATE_Q = "¿Te ayudó esta respuesta?";
+
+async function getSetting(env, key, dflt) {
+  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+  return r ? r.value : dflt;
+}
+
+const SETTINGS = { support_mode: ["direct", "drafts"], target_minutes: null };
+
+async function settingsAdmin(request, env) {
+  if (request.method === "POST") {
+    const b = (await readJson(request)) || {};
+    const key = String(b.key || ""), value = String(b.value || "");
+    if (!(key in SETTINGS)) return json({ ok: false, error: "unknown_key", keys: Object.keys(SETTINGS) }, 400);
+    if (SETTINGS[key] && !SETTINGS[key].includes(value)) return json({ ok: false, error: "bad_value", values: SETTINGS[key] }, 400);
+    if (key === "target_minutes" && !(parseInt(value, 10) >= 1 && parseInt(value, 10) <= 1440)) {
+      return json({ ok: false, error: "bad_value" }, 400);
+    }
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(key, value).run();
+  }
+  return json({ ok: true, support_mode: await getSetting(env, "support_mode", "direct"),
+                target_minutes: parseInt(await getSetting(env, "target_minutes", "30"), 10) });
+}
+
+async function askRating(env, t) {
+  if (t.channel !== "telegram") return;
+  const chats = (await env.DB.prepare("SELECT chat_id FROM tg_links WHERE install_id = ?")
+    .bind(t.install_id).all()).results || [];
+  for (const c of chats) {
+    await tg(env, "sendMessage", { chat_id: c.chat_id, text: RATE_Q, reply_markup: { inline_keyboard: [[
+      { text: "👍 Sí", callback_data: "rate:" + t.id + ":1" },
+      { text: "👎 No", callback_data: "rate:" + t.id + ":0" }]] } });
+  }
+  await env.DB.prepare("UPDATE tickets SET rating_asked_at = ? WHERE id = ?").bind(now(), t.id).run();
+}
+
+async function recordRating(env, tid, helped, installId) {
+  const t = await env.DB.prepare(
+    "SELECT t.id, t.install_id, t.subject, i.customer FROM tickets t LEFT JOIN installs i ON i.id = t.install_id WHERE t.id = ?")
+    .bind(tid).first();
+  if (!t || (installId && t.install_id !== installId)) return null;
+  await env.DB.prepare("UPDATE tickets SET rating = ?, rated_at = ? WHERE id = ?").bind(helped ? 1 : 0, now(), tid).run();
+  log("rating", { ticket: tid, helped });
+  if (!helped) {
+    await tellOwner(env, "👎 Olivaw HQ: a " + (t.customer || t.install_id) + " no le ayudó la respuesta a «" +
+      t.subject + "».\n\nResponde a este mensaje para escribirle tú.", { ticket_id: tid });
+  }
+  return t;
+}
+
+async function tgCallback(env, q) {
+  const data = String(q.data || "");
+  const m = /^rate:(tk_[0-9a-f]{12}):([01])$/.exec(data);
+  const chat = String((q.message && q.message.chat && q.message.chat.id) || (q.from && q.from.id) || "");
+  if (!m) return void (await tg(env, "answerCallbackQuery", { callback_query_id: q.id }));
+  // Only the chat the ticket belongs to may rate it.
+  const link = await env.DB.prepare("SELECT install_id FROM tg_links WHERE chat_id = ?").bind(chat).first();
+  const t = link ? await recordRating(env, m[1], m[2] === "1", link.install_id) : null;
+  await tg(env, "answerCallbackQuery", { callback_query_id: q.id, text: t ? "¡Gracias!" : "" });
+  if (t && q.message) {
+    await tg(env, "editMessageText", { chat_id: chat, message_id: q.message.message_id,
+      text: m[2] === "1" ? "¡Gracias! Me alegra que te haya servido." :
+        "Gracias por decírmelo. Una persona del equipo lo revisa y te escribe aquí." });
+  }
+}
+
+async function rateTicket(env, id, body) {
+  const t = await recordRating(env, String(body.ticket || ""), body.helped === true, id);
+  if (!t) return json({ ok: false, error: "not_found" }, 404);
+  return json({ ok: true });
+}
+
+async function lateTickets(env, t, tell) {
+  const target = parseInt(await getSetting(env, "target_minutes", "30"), 10) || 30;
+  const rows = (await env.DB.prepare(
+    "SELECT t.id, t.subject, t.created_at, i.customer, i.kind FROM tickets t JOIN installs i ON i.id = t.install_id " +
+    "WHERE t.first_answer_at IS NULL AND t.status IN ('abierto', 'necesita_persona') AND t.late_told_at IS NULL " +
+    "AND t.created_at < ?").bind(t - target * 60).all()).results || [];
+  if (tell) {
+    for (const r of rows) {
+      const ok = await tellOwner(env, "⏰ Olivaw HQ: «" + r.subject + "» de " + r.customer + " lleva " +
+        Math.round((t - r.created_at) / 60) + " min sin respuesta (meta: " + target + " min).\n\n" +
+        "Responde a este mensaje para contestarle tú.", { ticket_id: r.id });
+      if (ok) await env.DB.prepare("UPDATE tickets SET late_told_at = ? WHERE id = ?").bind(t, r.id).run();
+    }
+  }
+  return rows.length;
+}
+
+async function supportMetrics(request, env, url) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days") || "30", 10) || 30, 1), 365);
+  const since = now() - days * 86400;
+  const target = parseInt(await getSetting(env, "target_minutes", "30"), 10) || 30;
+  const rows = (await env.DB.prepare(
+    "SELECT t.created_at, t.first_answer_at, t.rating, i.kind FROM tickets t JOIN installs i ON i.id = t.install_id " +
+    "WHERE t.created_at > ?").bind(since).all()).results || [];
+  const waits = rows.filter((r) => r.first_answer_at).map((r) => (r.first_answer_at - r.created_at) / 60).sort((a, b) => a - b);
+  const median = waits.length ? waits[Math.floor(waits.length / 2)] : null;
+  const rated = rows.filter((r) => r.rating !== null && r.rating !== undefined);
+  return json({ ok: true, days, tickets: rows.length, answered: waits.length,
+                median_first_answer_min: median === null ? null : Math.round(median * 10) / 10,
+                within_target: waits.length ? Math.round(waits.filter((w) => w <= target).length / waits.length * 100) : null,
+                target_minutes: target, rated: rated.length,
+                helped_pct: rated.length ? Math.round(rated.filter((r) => r.rating === 1).length / rated.length * 100) : null,
+                kb: ((await env.DB.prepare("SELECT COUNT(*) AS n FROM kb WHERE retired_at IS NULL").first()) || {}).n || 0 });
+}
+
+async function kbList(request, env) {
+  const rows = (await env.DB.prepare(
+    "SELECT id, created_at, question, answer, tags, uses FROM kb WHERE retired_at IS NULL ORDER BY created_at DESC LIMIT 300")
+    .all()).results || [];
+  return json({ ok: true, kb: rows });
+}
+
+async function kbAdd(request, env) {
+  const b = (await readJson(request)) || {};
+  const q = short(b.question, 500).trim(), a = short(b.answer, 3000).trim();
+  const tid = String(b.ticket || "");
+  if (b.skip) {
+    if (tid) await env.DB.prepare("UPDATE tickets SET kb_done = ? WHERE id = ?").bind(now(), tid).run();
+    return json({ ok: true, skipped: true });
+  }
+  if (!q || !a) return json({ ok: false, error: "empty" }, 400);
+  const id = "kb_" + hex(randomBytes(6));
+  await env.DB.prepare(
+    "INSERT INTO kb (id, created_at, question, answer, tags, source) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(id, now(), q, a, short(b.tags, 200) || null, tid || null).run();
+  if (tid) await env.DB.prepare("UPDATE tickets SET kb_done = ? WHERE id = ?").bind(now(), tid).run();
+  return json({ ok: true, id });
+}
+
+async function kbPending(request, env) {
+  const rows = (await env.DB.prepare(
+    "SELECT t.id, t.subject FROM tickets t WHERE t.rating = 1 AND t.kb_done IS NULL ORDER BY t.rated_at LIMIT 10").all()).results || [];
+  for (const t of rows) {
+    t.messages = (await env.DB.prepare(
+      "SELECT who, text FROM ticket_messages WHERE ticket_id = ? ORDER BY at").bind(t.id).all()).results || [];
+  }
+  return json({ ok: true, tickets: rows });
+}
+
+async function kbUsed(request, env) {
+  const b = (await readJson(request)) || {};
+  for (const id of (Array.isArray(b.ids) ? b.ids : []).slice(0, 20)) {
+    await env.DB.prepare("UPDATE kb SET uses = uses + 1 WHERE id = ?").bind(String(id)).run();
+  }
+  return json({ ok: true });
+}
+
+// Drafts mode: the support agent writes the answer, you approve it on Telegram.
+async function hqDraft(request, env) {
+  const b = (await readJson(request)) || {};
+  const text = short(b.text, 4000).trim();
+  const t = await env.DB.prepare(
+    "SELECT t.id, t.subject, t.install_id, i.customer FROM tickets t LEFT JOIN installs i ON i.id = t.install_id WHERE t.id = ?")
+    .bind(String(b.ticket || "")).first();
+  if (!t) return json({ ok: false, error: "not_found" }, 404);
+  if (!text) return json({ ok: false, error: "empty" }, 400);
+  // Out of the agent's queue (it only takes 'abierto') until you answer it.
+  await env.DB.prepare("UPDATE tickets SET draft = ?, status = 'necesita_persona', updated_at = ? WHERE id = ?")
+    .bind(text, now(), t.id).run();
+  const told = await tellOwner(env, "📝 Borrador para " + (t.customer || t.install_id) + " — «" + t.subject + "»:\n\n" +
+    text + "\n\nResponde a este mensaje con «ok» para enviarlo tal cual, o escribe tu versión.", { ticket_id: t.id });
+  return json({ ok: true, told });
+}
+
+const OK_WORDS = new Set(["ok", "okay", "enviar", "envíalo", "envialo", "sí", "si", "va", "dale", "👍"]);
 
 // ── you, at HQ ───────────────────────────────────────────────────────────────
 

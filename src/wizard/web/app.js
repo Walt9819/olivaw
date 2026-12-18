@@ -5562,10 +5562,28 @@
             return '<div class="small" style="margin:6px 0 6px 12px;white-space:pre-wrap"><b>' +
               esc(who[m.who] || m.who) + ':</b> ' + esc(m.text) + '</div>';
           }).join("") +
+          // «¿Te ayudó?» once HQ has answered: a yes teaches its support agent.
+          ((t.messages || []).some(function (m) { return m.who === "hq"; })
+            ? (t.rated === undefined || t.rated === null
+               ? '<div class="small row" style="gap:6px;margin:4px 0 6px 12px">¿Te ayudó? ' +
+                 '<button class="btn btn-ghost btn-xs" data-hqrate="' + esc(t.id) +
+                 '" data-yes="1">👍 Sí</button><button class="btn btn-ghost btn-xs" ' +
+                 'data-hqrate="' + esc(t.id) + '" data-yes="0">👎 No</button></div>'
+               : '<div class="small muted" style="margin:4px 0 6px 12px">' +
+                 (t.rated ? "👍 Te ayudó." : "👎 No te ayudó: una persona lo revisa.") + '</div>')
+            : '') +
           '<div class="row" style="gap:6px;margin-left:12px"><input type="text" class="grow" ' +
           'data-hqrt="' + esc(t.id) + '" placeholder="Responder…"><button class="btn btn-soft ' +
           'btn-xs" data-hqrs="' + esc(t.id) + '">Enviar</button></div></details>';
       }).join("");
+      Array.prototype.forEach.call(document.querySelectorAll("[data-hqrate]"), function (b) {
+        b.onclick = function () {
+          b.disabled = true;
+          api("hq/support/rate", { ticket: b.getAttribute("data-hqrate"),
+                                   helped: b.getAttribute("data-yes") === "1" })
+            .then(function (x) { toast((x && x.detail) || "Listo"); hqPaintSupport(); });
+        };
+      });
       Array.prototype.forEach.call(document.querySelectorAll("[data-hqrs]"), function (b) {
         b.onclick = function () {
           var id = b.getAttribute("data-hqrs");
@@ -5697,13 +5715,13 @@
 
   function secPortable() {
     return '<div class="card pad"><h3 style="margin-top:0">Hacer un respaldo</h3>' +
-      '<label class="row small" style="gap:8px;align-items:flex-start;margin-bottom:8px">' +
+      '<label class="ptopt small">' +
       '<input type="radio" name="ptMode" value="completo" checked> <span><b>Completo</b> — ' +
       'para cambiarte de computadora o tenerlo por si acaso. Lleva todo: personalidad, ' +
       'memoria, conversaciones, rutinas, su carpeta de trabajo (con tu bóveda de Obsidian) y ' +
       'las llaves de sus canales. <b>Es privado:</b> guárdalo como guardarías tu ' +
       'computadora.</span></label>' +
-      '<label class="row small" style="gap:8px;align-items:flex-start">' +
+      '<label class="ptopt small">' +
       '<input type="radio" name="ptMode" value="compartir"> <span><b>Para compartir</b> — ' +
       'sólo la receta de cada agente: quién es, sus habilidades, sus rutinas y sus notas de ' +
       'trabajo. Sin memoria, sin conversaciones, sin archivos y sin llaves.</span></label>' +
@@ -5716,7 +5734,7 @@
       '<div class="small muted">Elige un respaldo de la lista, o pega la ruta de la carpeta ' +
       'si la copiaste a otro lugar.</div>' +
       '<div id="ptFound" style="margin:8px 0"></div>' +
-      '<div class="row" style="gap:8px"><input id="ptPath" class="grow" placeholder="' +
+      '<div class="row" style="gap:8px"><input type="text" id="ptPath" class="grow" placeholder="' +
       'C:\\Users\\…\\Olivaw respaldo 2026-12-17 0930">' +
       '<button class="btn btn-soft btn-sm" id="ptInspect">Revisar</button></div>' +
       '<div id="ptPlan" style="margin-top:10px"></div></div>' +
@@ -5813,7 +5831,7 @@
             : (a.renamed ? ' <span class="muted">— ya tienes uno con ese nombre: entra como «' +
                esc(a.new_slug) + '»</span>' : '')) + '</li>';
         }).join("") + '</ul>' +
-        (hasMain ? '<label class="small row" style="gap:6px;align-items:flex-start">' +
+        (hasMain ? '<label class="ptopt small">' +
           '<input type="checkbox" id="ptReplace"> <span>Que el agente principal del respaldo ' +
           '<b>reemplace</b> al de esta computadora (lo de ahora se guarda aparte, no se ' +
           'borra). Úsalo en una computadora recién instalada.</span></label>' : '') +

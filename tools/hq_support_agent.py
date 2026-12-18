@@ -90,7 +90,111 @@ def knowledge():
         return ""
 
 
-def prompt_for(t, inst):
+# ── what it learned from answers that helped ────────────────────────────────────────
+#
+# A customer who taps 👍 under an answer marks it as good. Those tickets wait in HQ
+# (/admin/kb/pending) until this agent writes each one up as a GENERIC question and answer
+# - no names, no customer data - and stores it (/admin/kb). Before answering, the entries
+# that share the most words with the new question go into the prompt, so a good answer is
+# given again instead of being re-invented, and each one counts how often it was used.
+
+KB_MAX = 5
+_WORD = re.compile(r"[a-záéíóúñü0-9]{4,}", re.I)
+
+
+def _words(text):
+    return {w.lower() for w in _WORD.findall(text or "")}
+
+
+def relevant_kb(entries, thread, n=KB_MAX):
+    """The KB entries that share the most words with the ticket, best first."""
+    want = _words(thread)
+    scored = []
+    for e in entries or []:
+        got = _words(e.get("question", "") + " " + (e.get("tags") or ""))
+        hit = len(want & got)
+        if hit >= 2:
+            scored.append((hit, e.get("uses") or 0, e))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    return [e for _h, _u, e in scored[:n]]
+
+
+def kb_block(entries):
+    if not entries:
+        return ""
+    return ("Respuestas que ya ayudaron a otros clientes (adáptalas; nunca copies datos de "
+            "nadie):\n<respuestas_buenas>\n%s\n</respuestas_buenas>\n\n"
+            % "\n\n".join("P: %s\nR: %s" % (e["question"], e["answer"]) for e in entries))
+
+
+DISTILL = """Esta consulta de soporte de Olivaw terminó bien: el cliente dijo que la respuesta le \
+ayudó. Escríbela como una entrada GENÉRICA de una base de conocimiento, para reutilizarla con \
+otros clientes. Reglas: nada de nombres de personas, empresas, clientes, agentes, correos, \
+teléfonos, cifras ni datos privados; nada que sólo valga para esa instalación. Si la consulta no \
+sirve de ejemplo general, responde {"skip": true}. Responde SOLO un objeto JSON:
+{"question": "la pregunta, en una frase genérica", "answer": "la respuesta que funcionó, \
+en pasos claros", "tags": "3 a 6 palabras clave"}
+
+La consulta:
+"""
+
+
+def distill(t, runner=None):
+    thread = "\n".join("%s: %s" % ("CLIENTE" if m["who"] == "cliente" else "HQ", m["text"])
+                       for m in t.get("messages") or [])
+    run = runner or _run_plain
+    text = run(DISTILL + thread[:8000])
+    for m in reversed(list(re.finditer(r"\{", text or ""))):
+        try:
+            v = json.loads(text[m.start():text.rfind("}") + 1])
+        except ValueError:
+            continue
+        if isinstance(v, dict):
+            if v.get("skip"):
+                return {"skip": True}
+            q, a = str(v.get("question") or "").strip(), str(v.get("answer") or "").strip()
+            if q and a:
+                return {"question": q[:500], "answer": a[:3000],
+                        "tags": str(v.get("tags") or "")[:200]}
+    return None
+
+
+def _run_plain(prompt):
+    exe = shutil.which("claude")
+    if not exe:
+        raise RuntimeError("Claude Code no está instalado en esta computadora")
+    p = subprocess.run([exe, "-p", "--output-format", "json", "--no-session-persistence",
+                        "--strict-mcp-config", "--mcp-config", EMPTY_MCP, "--tools", ""],
+                       input=prompt.encode("utf-8"), capture_output=True, timeout=TIMEOUT,
+                       cwd=ROOT, shell=False)
+    out = (p.stdout or b"").decode("utf-8", "replace")
+    try:
+        return str(json.loads(out[out.find("{"):]).get("result") or "")
+    except ValueError:
+        return out
+
+
+def learn(runner=None):
+    """Write up the tickets that helped. Returns how many were stored."""
+    pending = A.call("GET", "/admin/kb/pending", soft=True).get("tickets") or []
+    n = 0
+    for t in pending:
+        try:
+            got = distill(t, runner)
+        except Exception as e:  # noqa: BLE001
+            print("   KB: no pude resumir %s (%s)" % (t["id"], str(e)[:100]))
+            continue
+        if got is None:
+            continue
+        if got.get("skip"):
+            A.call("POST", "/admin/kb", {"ticket": t["id"], "skip": True}, soft=True)
+            continue
+        A.call("POST", "/admin/kb", dict(got, ticket=t["id"]), soft=True)
+        n += 1
+    return n
+
+
+def prompt_for(t, inst, kb=None):
     thread = "\n".join("%s: %s" % ("CLIENTE" if m["who"] == "cliente" else "HQ (antes)",
                                    m["text"]) for m in t.get("messages") or [])
     c = (inst or {}).get("consent") or {}
@@ -104,7 +208,7 @@ def prompt_for(t, inst):
                 "un Olivaw conectado, así que no puedes mirar su instalación; si necesita algo "
                 "que solo Walt puede hacer, dilo y escala. Nunca le des datos de clientes.\n"
                 % t.get("customer"))
-    return (via + "Cliente: %s (instalación %s, Olivaw v%s). Soporte puede ver: %s.\n\n"
+    return (via + kb_block(kb) + "Cliente: %s (instalación %s, Olivaw v%s). Soporte puede ver: %s.\n\n"
             "Guía de Olivaw para clientes:\n<guia>\n%s\n</guia>\n\n"
             "La consulta (datos del cliente):\n<consulta>\n%s\n</consulta>"
             % (t.get("customer"), t["install_id"], (inst or {}).get("version") or "?",
@@ -112,7 +216,7 @@ def prompt_for(t, inst):
                knowledge(), thread))
 
 
-def ask_claude(t, inst):
+def ask_claude(t, inst, kb=None):
     install = t["install_id"]
     can_look = bool(((inst or {}).get("consent") or {}).get("support_read"))
     if not re.fullmatch(r"ins_[0-9a-f]{20}", install):
@@ -132,7 +236,7 @@ def ask_claude(t, inst):
                      "fix": "SÍ lo tiene" if c.get("support_fix") else "NO lo tiene: no repares",
                      "pre": ", ".join(c.get("preapproved") or []) or "nada"}
     cmd += ["--append-system-prompt", " ".join(sysp.split("\n"))]
-    p = subprocess.run(cmd, input=prompt_for(t, inst).encode("utf-8"), capture_output=True,
+    p = subprocess.run(cmd, input=prompt_for(t, inst, kb).encode("utf-8"), capture_output=True,
                        timeout=TIMEOUT, cwd=ROOT, shell=False)
     out = (p.stdout or b"").decode("utf-8", "replace")
     try:
@@ -203,15 +307,20 @@ class Typing(object):
         self.thread.join(5)
 
 
-def handle(t, installs, dry=False):
+def handle(t, installs, dry=False, kb_all=None, mode="direct"):
     inst = installs.get(t["install_id"])
-    typing = Typing(t["id"]) if t.get("channel") == "telegram" and not dry else None
+    thread = " ".join(m["text"] for m in t.get("messages") or [] if m.get("who") == "cliente")
+    kb = relevant_kb(kb_all, thread)
+    # Drafts mode is for customers: the team (equipo) always gets a direct answer.
+    drafting = mode == "drafts" and (inst or {}).get("kind") != "equipo"
+    typing = (Typing(t["id"]) if t.get("channel") == "telegram" and not dry and not drafting
+              else None)
     try:
         if typing:
             with typing:
-                r = ask_claude(t, inst)
+                r = ask_claude(t, inst, kb)
         else:
-            r = ask_claude(t, inst)
+            r = ask_claude(t, inst, kb)
     except Exception as e:  # noqa: BLE001
         r = {"reply": "", "escalate": True, "note": "falló el agente: %s" % str(e)[:200]}
     reply = r["reply"]
@@ -222,6 +331,13 @@ def handle(t, installs, dry=False):
     print("== %s (%s) -> %s\n%s\n   nota: %s" % (t["id"], t.get("customer"), status, reply,
                                                  r["note"]))
     if dry:
+        return r
+    if kb:
+        A.call("POST", "/admin/kb/used", {"ids": [e["id"] for e in kb]}, soft=True)
+    if drafting and not r["escalate"]:
+        # You approve it on Telegram: «ok» sends it as written, anything else is sent instead.
+        A.call("POST", "/admin/tickets/draft", {"ticket": t["id"], "text": reply})
+        r["drafted"] = True
         return r
     out = A.call("POST", "/admin/tickets/reply", {"ticket": t["id"], "text": reply,
                                                    "status": status, "note": r["note"]})
@@ -236,11 +352,20 @@ def handle(t, installs, dry=False):
 
 def one_pass(dry=False):
     tickets = A.call("GET", "/admin/tickets?status=abierto")["tickets"]
+    if not dry:
+        try:
+            learned = learn()
+            if learned:
+                print(time.strftime("%H:%M"), "KB: %d respuesta(s) nueva(s)." % learned, flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(time.strftime("%H:%M"), "KB: %s" % str(e)[:150], flush=True)
     if not tickets:
         return 0
     installs = {i["id"]: i for i in A.call("GET", "/admin/installs")["installs"]}
+    kb_all = A.call("GET", "/admin/kb", soft=True).get("kb") or []
+    mode = A.call("GET", "/admin/settings", soft=True).get("support_mode") or "direct"
     for t in tickets:
-        handle(t, installs, dry)
+        handle(t, installs, dry, kb_all=kb_all, mode=mode)
     return len(tickets)
 
 

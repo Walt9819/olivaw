@@ -23,6 +23,10 @@ new_sqlite_classes = ["SupportLine"]
 
 # ADMIN_TOKEN is a secret (npx wrangler secret put ADMIN_TOKEN), never a var here.
 # So are the support bot's: TG_BOT_TOKEN, TG_WEBHOOK_SECRET, OWNER_CHAT_ID.
+# The fleet's health and late tickets, every quarter hour (worker.js: scheduled).
+[triggers]
+crons = ["*/15 * * * *"]
+
 [vars]
 TG_BOT_USERNAME = "olivaw_support_bot"
 

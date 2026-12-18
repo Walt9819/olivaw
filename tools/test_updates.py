@@ -68,7 +68,7 @@ def main():
     real = {k: getattr(L, k) for k in
             ("STATE_PATH", "REQUEST_PATH", "RESULT_PATH", "HEARTBEAT_PATH",
              "VERSION_FILE", "INSTALL_DIR", "log", "latest_release", "apply_update",
-             "bridge_status")}
+             "bridge_status", "rollout_target", "ROLLOUT_FILE")}
     L.STATE_PATH = os.path.join(tmp, "update.state.json")
     L.REQUEST_PATH = os.path.join(tmp, "update.request")
     L.RESULT_PATH = os.path.join(tmp, "update.result.json")
@@ -76,6 +76,9 @@ def main():
     L.VERSION_FILE = os.path.join(tmp, "VERSION")
     L.INSTALL_DIR = tmp
     L.log = lambda m: None
+    L.ROLLOUT_FILE = os.path.join(tmp, "rollout.json")
+    # Never the real Olivaw HQ from a test: by default it "pins nothing" (use the latest).
+    L.rollout_target = lambda opener=None: (None, True)
     io.open(L.VERSION_FILE, "w", encoding="utf-8").write("1.0.30\n")
 
     try:
@@ -173,7 +176,7 @@ def main():
 
         section("a forced update skips the waiting, never the safety")
         seen = {}
-        L.latest_release = lambda repo: {"version": "1.0.42", "zip_url": "u",
+        L.latest_release = lambda repo, tag=None: {"version": "1.0.42", "zip_url": "u",
                                          "zip_name": "z.zip", "sha_url": "s",
                                          "changelog": "cosas nuevas"}
         L.apply_update = lambda cfg, state, rel: seen.setdefault("applied", rel["version"])
@@ -220,6 +223,86 @@ def main():
                             update_until_hour=(h + 3) % 24), {"extra": {}})
         check("and outside them, on the same busy machine, it does not",
               "applied" not in seen, seen)
+
+        section("staged releases: Olivaw HQ says which version this computer runs")
+        L.bridge_status = lambda c: {"inflight": 0, "idle_seconds": 9999, "version": "1.0.30"}
+        asked = {}
+
+        def by_tag(repo, tag=None):
+            asked["tag"] = tag
+            v = tag or "1.0.50"
+            return {"version": v, "zip_url": "u", "zip_name": "z.zip", "sha_url": "s",
+                    "changelog": ""}
+        L.latest_release = by_tag
+        L.rollout_target = lambda opener=None: ("1.0.42", True)
+        seen.clear()
+        L.maybe_update(cfg, {"extra": {}})
+        check("HQ's version is fetched by its tag, not 'latest'", asked.get("tag") == "1.0.42",
+              asked)
+        check("and installed", seen.get("applied") == "1.0.42", seen)
+        io.open(L.VERSION_FILE, "w", encoding="utf-8").write("1.0.42\n")
+        seen.clear()
+        L.maybe_update(cfg, {"extra": {}})
+        check("on that version, nothing happens even if GitHub has a newer one",
+              "applied" not in seen, seen)
+        L.rollout_target = lambda opener=None: ("1.0.40", True)
+        seen.clear()
+        L.maybe_update(cfg, {"extra": {}})
+        check("a rollback goes DOWN to the version HQ names", seen.get("applied") == "1.0.40",
+              seen)
+        # HQ unreachable, reached recently: stay put (a hiccup must not undo a rollback).
+        L.rollout_target = lambda opener=None: (None, False)
+        L._rollout_save({"bucket": 7, "reached_at": time.time() - 3600})
+        seen.clear()
+        L.maybe_update(cfg, {"extra": {}})
+        check("HQ unreachable for an hour: it stays where it is", "applied" not in seen and
+              json.load(io.open(L.STATE_PATH, encoding="utf-8"))["deferred"]
+              == "waiting for Olivaw HQ", seen)
+        L._rollout_save({"bucket": 7, "reached_at": time.time() - 8 * 86400})
+        seen.clear()
+        L.maybe_update(cfg, {"extra": {}})
+        check("unreachable for over a week: back to GitHub's latest",
+              seen.get("applied") == "1.0.50" and asked.get("tag") is None, seen)
+        io.open(L.VERSION_FILE, "w", encoding="utf-8").write("1.0.30\n")
+
+        # The real rollout_target, against a fake HQ.
+        L.rollout_target = real["rollout_target"]
+        got = {}
+
+        class _R(object):
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(self.body).encode()
+
+        def hq_says(body):
+            def opener(req, timeout=0):
+                got["url"] = req.full_url
+                return _R(body)
+            return opener
+        L._rollout_save({})
+        v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": "1.0.108",
+                                                 "stage": "10"}))
+        check("HQ's answer is read", (v, ok) == ("1.0.108", True), (v, ok))
+        b = json.load(io.open(L.ROLLOUT_FILE, encoding="utf-8")).get("bucket")
+        check("with a bucket made once and kept", isinstance(b, int) and 0 <= b < 100 and
+              ("b=%d" % b) in got["url"], got)
+        v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": "1.0.100"}))
+        check("a version older than the first that asks HQ is never obeyed",
+              (v, ok) == (None, True), (v, ok))
+        v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": None}))
+        check("no rollout: use the latest", (v, ok) == (None, True))
+
+        def down(req, timeout=0):
+            raise OSError("offline")
+        check("unreachable is said as such", L.rollout_target(opener=down) == (None, False))
 
         section("an update must not skip an agent whose bridge was adopted")
         # Found by watching v1.0.43 install itself on a real machine: the extra agent's

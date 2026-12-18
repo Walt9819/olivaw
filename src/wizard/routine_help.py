@@ -106,8 +106,8 @@ _KINDS = [
      True),
 ]
 
-_LIMIT_NAME = {"5h": "el límite de 5 horas", "weekly": "el límite semanal",
-               "daily": "el límite diario", "usage": "el límite de uso"}
+_LIMIT_NAME = {"5h": "límite de 5 horas", "weekly": "límite semanal",
+               "daily": "límite diario", "usage": "límite de uso"}
 
 
 def explain(row, now=None):
@@ -127,17 +127,17 @@ def explain(row, now=None):
         ran = _epoch(row.get("last_run")) or now
         info = usage_limits.parse(err, now=ran)
         if info:
-            name = _LIMIT_NAME.get(info.get("kind"), "el límite de uso")
+            name = _LIMIT_NAME.get(info.get("kind"), "límite de uso")
             if info["resets_at"] > now:
-                return {"kind": "limit", "title": "Se acabó %s de tu plan" % name,
-                        "what": "Cuando tocaba la rutina, tu plan de IA ya había llegado a %s, "
+                return {"kind": "limit", "title": "Se acabó el %s de tu plan" % name,
+                        "what": "Cuando tocaba la rutina, tu plan de IA ya había llegado al %s, "
                                 "así que no pudo trabajar." % name,
                         "fix": "No tienes que hacer nada: se libera %s. Puedes reintentarla "
                                "entonces, o esperar a que le toque otra vez."
                                % usage_limits.when(info, now),
                         "retry": False, "retry_at": info["resets_at"]}
-            return {"kind": "limit", "title": "Se acabó %s de tu plan" % name,
-                    "what": "Cuando tocaba la rutina, tu plan de IA ya había llegado a %s, "
+            return {"kind": "limit", "title": "Se acabó el %s de tu plan" % name,
+                    "what": "Cuando tocaba la rutina, tu plan de IA ya había llegado al %s, "
                             "así que no pudo trabajar." % name,
                     "fix": "El límite ya se liberó. Puedes reintentarla ahora.",
                     "retry": True, "retry_at": None}

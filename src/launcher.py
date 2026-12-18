@@ -23,6 +23,7 @@ import json
 import filecmp
 import os
 import re
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -263,8 +264,10 @@ def notify(cfg, text, maintainer=False):
 
 
 # ── github release discovery ─────────────────────────────────────────────────
-def latest_release(repo):
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
+def latest_release(repo, tag=None):
+    """The latest release - or, when Olivaw HQ names one (staged releases), that one."""
+    url = (f"https://api.github.com/repos/{repo}/releases/tags/v{tag}" if tag
+           else f"https://api.github.com/repos/{repo}/releases/latest")
     req = urllib.request.Request(url, headers={
         "User-Agent": "hermes-bridge-updater",
         "Accept": "application/vnd.github+json"})
@@ -285,6 +288,71 @@ def latest_release(repo):
             "zip_name": zip_name,
             "zip_url": assets.get(zip_name) if zip_name else None,
             "sha_url": assets.get((zip_name or "") + ".sha256")}
+
+
+# ── staged releases: which version THIS computer should run ──────────────────
+#
+# Olivaw HQ rolls a new version out in rings - the team, then 10 % of customers, then half,
+# then everyone - and can send everyone back to the last good one. Every computer asks
+# HQ's public GET /v1/release which version it should be on: an enrolled one says who it
+# is (HQ decides its ring), any other one sends a random bucket of its own, made once.
+#
+# If HQ cannot be reached, the computer stays where it is for up to a week (a rollback must
+# not be undone by a network hiccup) and after that falls back to GitHub's latest, so an HQ
+# that is gone for good cannot freeze every install forever.
+ROLLOUT_FILE = os.path.join(INSTALL_DIR, "rollout.json")
+ROLLOUT_GRACE_S = 7 * 86400
+# The first version that asks HQ. HQ is never obeyed below it: an older launcher would not
+# ask again, would see GitHub's latest, and would upgrade straight back into the version
+# that was rolled back.
+ROLLOUT_MIN = (1, 0, 107)
+
+
+def _rollout_state():
+    try:
+        with open(ROLLOUT_FILE, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _rollout_save(d):
+    try:
+        _write_json(ROLLOUT_FILE, d)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def rollout_target(opener=None):
+    """(version_or_None, reached). version None + reached = HQ pins nothing: use latest."""
+    st = _rollout_state()
+    if not isinstance(st.get("bucket"), int):
+        st["bucket"] = secrets.randbelow(100)
+        _rollout_save(st)
+    base, iid = "https://olivaw-hq.olivaw.workers.dev", ""
+    if _hq:
+        try:
+            base = _hq.url(INSTALL_DIR)
+            iid = _hq.load(INSTALL_DIR).get("install_id") or ""
+        except Exception:  # noqa: BLE001
+            pass
+    q = urllib.parse.urlencode({"id": iid, "b": st["bucket"]})
+    try:
+        req = urllib.request.Request(base.rstrip("/") + "/v1/release?" + q,
+                                     headers={"User-Agent": "olivaw-updater"})
+        with (opener or urllib.request.urlopen)(req, timeout=20) as r:
+            d = json.loads(r.read())
+    except Exception as e:  # noqa: BLE001
+        log(f"rollout: Olivaw HQ not reachable ({type(e).__name__})")
+        return None, False
+    st["reached_at"] = time.time()
+    st["last"] = {k: d.get(k) for k in ("version", "stage", "ring")}
+    _rollout_save(st)
+    v = d.get("version")
+    if not v or not re.match(r"^\d+\.\d+\.\d+$", str(v)) or vtuple(v) < ROLLOUT_MIN:
+        return None, True
+    return str(v), True
 
 
 def _download(url, dest):
@@ -1028,8 +1096,16 @@ def maybe_update(cfg, state, forced=False):
     cfg_repo = (cfg.get("repo") or "").strip()
     if cfg_repo and cfg_repo != PINNED_REPO:
         log(f"config repo '{cfg_repo}' != pinned '{PINNED_REPO}'; using pinned source")
+    want, reached = rollout_target()
+    if not reached and time.time() - float(_rollout_state().get("reached_at") or 0) < ROLLOUT_GRACE_S:
+        publish_state(cfg, deferred="waiting for Olivaw HQ")
+        if forced:
+            _write_json(RESULT_PATH, {"ok": False, "ts": time.time(),
+                                      "detail": "No pude preguntarle a Olivaw HQ qué versión "
+                                                "te toca. Vuelve a intentarlo en un rato."})
+        return
     try:
-        rel = latest_release(PINNED_REPO)
+        rel = latest_release(PINNED_REPO, tag=want)
     except Exception as e:
         log(f"release check failed: {e}")
         publish_state(cfg, error=str(e)[:200])
@@ -1041,12 +1117,15 @@ def maybe_update(cfg, state, forced=False):
         publish_state(cfg, error="la release no trae un .zip")
         return
     cur = read_version()
-    if vtuple(rel["version"]) <= vtuple(cur):
+    # Pinned by HQ: exactly that version, up OR down (a rollback). Otherwise only newer.
+    if (vtuple(rel["version"]) == vtuple(cur)) if want else (vtuple(rel["version"]) <= vtuple(cur)):
         publish_state(cfg, rel)
         if forced:
             _write_json(RESULT_PATH, {"ok": True, "ts": time.time(), "from": cur, "to": cur,
                                       "detail": "Ya estás en la última versión (%s)." % cur})
         return
+    if want and vtuple(rel["version"]) < vtuple(cur):
+        log(f"rollback requested by Olivaw HQ: v{cur} -> v{rel['version']}")
     log(f"update available: v{cur} -> v{rel['version']}")
     # Gate on idle across ALL agents (shared code), unless in the rest-hours fallback
     # window; never mid-turn on any agent, not even when the owner asked for it - the turn

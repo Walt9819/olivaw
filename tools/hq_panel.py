@@ -107,7 +107,28 @@ def overview():
                                   "customer": i["customer"], "at": None,
                                   "text": "Llegó %s veces al límite de 5 horas en %s"
                                           % (cur["limit_hits_5h"], last)})
+        # The fleet's alerts HQ keeps (worker.js: fleetCheck) - the two the panel cannot
+        # see by itself: a weekly report that did not arrive, a version left behind.
+        names = {i["id"]: i["customer"] for i in installs}
+        for a in rows(c, "SELECT install_id, kind, opened_at, detail FROM alerts "
+                         "WHERE cleared_at IS NULL AND kind IN ('no_report', 'old_version')"):
+            attention.append({"kind": a["kind"], "level": "warning", "install": a["install_id"],
+                              "customer": names.get(a["install_id"]), "at": a["opened_at"],
+                              "text": ("Sin informe: " if a["kind"] == "no_report"
+                                       else "Versión vieja: ") + (a["detail"] or "")})
+        # Support: first-answer time and «¿Te ayudó?», last 30 days.
+        since = now - 30 * 86400
+        waits = sorted((r["first_answer_at"] - r["created_at"]) / 60.0 for r in rows(
+            c, "SELECT created_at, first_answer_at FROM tickets WHERE created_at > ? AND "
+               "first_answer_at IS NOT NULL", (since,)))
+        rated = rows(c, "SELECT rating FROM tickets WHERE created_at > ? AND rating IS NOT NULL",
+                     (since,))
         kpi = {
+            "support_median_min": round(waits[len(waits) // 2], 1) if waits else None,
+            "support_helped_pct": (round(100.0 * sum(r["rating"] for r in rated) / len(rated))
+                                   if rated else None),
+            "support_rated": len(rated),
+            "kb": c.execute("SELECT COUNT(*) FROM kb WHERE retired_at IS NULL").fetchone()[0],
             "customers": len(active),
             "revoked": len(installs) - len(active),
             "period": last, "prev_period": prev,

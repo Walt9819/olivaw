@@ -1363,6 +1363,8 @@ class Handler(BaseHTTPRequestHandler):
         if route in ("hq/support/telegram", "support/telegram"):
             # The second name is the phone's (pairing.ROUTES): the same one-time link.
             return hq_support.telegram_link(INSTALL_DIR)
+        if route == "hq/support/rate":
+            return hq_support.rate(INSTALL_DIR, body.get("ticket") or "", bool(body.get("helped")))
         if route == "hq/support/reply":
             return hq_support.reply(INSTALL_DIR, body.get("ticket") or "", body.get("text") or "")
         if route == "hq/recommendation/answer":

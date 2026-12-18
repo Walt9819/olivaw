@@ -596,6 +596,23 @@ def reply(install_dir, ticket, text):
     return {"ok": True, "detail": "Enviado."}
 
 
+def rate(install_dir, ticket, helped):
+    """«¿Te ayudó?» from the console. A yes teaches HQ's support agent (the answer becomes a
+    generic entry in its knowledge base); a no reaches a person at HQ."""
+    st, data = hq._signed(install_dir, "/v1/support/tickets/rate",
+                          {"ticket": ticket, "helped": bool(helped)})
+    if st != 200 or not data.get("ok"):
+        return {"ok": False, "detail": hq._say(data, st)}
+    with hq._lock:
+        d = hq.load(install_dir)
+        t = (d.get("tickets") or {}).get(ticket)
+        if t is not None:
+            t["rated"] = 1 if helped else 0
+            hq.save(install_dir, d)
+    return {"ok": True, "detail": "¡Gracias!" if helped else
+            "Gracias por decírnoslo. Una persona lo revisa y te escribe."}
+
+
 def take_messages(install_dir, msgs):
     """Store HQ's answers (from the line or a hello). Returns how many were new."""
     new = 0

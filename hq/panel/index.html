@@ -290,6 +290,7 @@ async function viewResumen() {
       <div class="card kpi"><div class="lab">Mensajes en la semana</div><div class="val">${big(k.messages_last)}</div><div class="foot">${delta == null ? "&nbsp;" : (delta >= 0 ? "▲ " : "▼ ") + Math.abs(delta) + "% contra " + esc(k.prev_period)}</div></div>
       <div class="card kpi"><div class="lab">Consultas abiertas</div><div class="val">${fmt(k.tickets_open + k.tickets_person)}</div><div class="foot">${k.tickets_person ? st("critical", fmt(k.tickets_person) + " necesitan persona") : "ninguna necesita persona"}</div></div>
       <div class="card kpi"><div class="lab">Recomendaciones sin respuesta</div><div class="val">${fmt(k.recs_unanswered)}</div><div class="foot">&nbsp;</div></div>
+      <div class="card kpi"><div class="lab">Soporte (30 días)</div><div class="val">${k.support_median_min == null ? "—" : fmt(k.support_median_min) + " min"}</div><div class="foot">${k.support_rated ? fmt(k.support_helped_pct) + " % dijo que le ayudó (" + fmt(k.support_rated) + ")" : "primera respuesta, mediana"} · ${fmt(k.kb)} en la base</div></div>
     </div>
     <div class="grid two" style="margin-top:12px">
       <div class="card"><h3>Mensajes por semana, todos los clientes</h3><div id="wk"></div></div>

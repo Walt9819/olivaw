@@ -261,7 +261,9 @@ r = await tgPost({ chat: 222, text: undefined });
 check("a photo or voice note gets a polite word", /solo leo/.test(lastTo(222).text));
 
 r = await j(await call(env, "POST", B + "/admin/tickets/reply", { headers: ADM, body: JSON.stringify({ ticket: tgT[0].id, text: "Ya reconecté WhatsApp, prueba ahora." }) }));
-check("the answer goes back to the chat", r.ok && r.pushed && /reconecté/.test(lastTo(222).text), r);
+check("the answer goes back to the chat", r.ok && r.pushed &&
+      sentTg.some((m) => m.method === "sendMessage" && String(m.chat_id) === "222" && /reconecté/.test(m.text)), r);
+check("followed by «¿Te ayudó?»", lastTo(222).text === "¿Te ayudó esta respuesta?", lastTo(222));
 const hl = await signedCall(id, secret, "/v1/hello", {});
 check("and not to the console's inbox too", !(hl.ticket_messages || []).some((m) => /reconecté/.test(m.text)), hl.ticket_messages);
 const beforeOwner = sentTg.length;
@@ -343,6 +345,158 @@ check("and the revoked install shows its revocation", r.rows[0].revoked_at > 0);
 check("and its Telegram chat is unlinked", env.DB._db.prepare("SELECT count(*) n FROM tg_links WHERE install_id = ?").get(id).n === 0);
 r = await tgPost({ chat: 222, text: "¿sigues ahí?" });
 check("so it is treated as a stranger again", /Gracias/.test(lastTo(222).text));
+
+
+// ── staged releases ──────────────────────────────────────────────────────────
+// A fresh customer for what follows (the ones above have all left by now).
+r = await j(await call(env, "POST", B + "/admin/codes", { headers: ADM, body: JSON.stringify({ customer: "Tienda Luna" }) }));
+const fresh = await j(await call(env, "POST", B + "/v1/enroll", { body: JSON.stringify({ code: r.code, version: "1.0.107" }) }));
+const LUNA = fresh.install_id;
+{
+  const rel = async (q = "") => j(await call(env, "GET", B + "/v1/release" + q));
+  const adm = async (body) => j(await call(env, "POST", B + "/admin/release", { headers: ADM, body: JSON.stringify(body) }));
+  r = await rel();
+  check("with no rollout, nothing is pinned (installs use the latest)", r.ok && r.version === null, r);
+  r = await adm({ action: "start", version: "1.0.108" });
+  check("the first rollout needs to know the stable version", r.status === 400 && r.error === "stable_required", r);
+  r = await adm({ action: "start", version: "1.0.108", stable: "1.0.107" });
+  check("a rollout starts with the team", r.ok && r.stage === "team" && r.stable === "1.0.107", r);
+  r = await rel("?b=5");
+  check("a customer stays on the stable version", r.version === "1.0.107", r);
+  // the team ring: an install marked team gets the new version
+  const teamId = LUNA;
+  r = await j(await call(env, "POST", B + "/admin/installs/ring", { headers: ADM, body: JSON.stringify({ install: teamId, ring: "team" }) }));
+  check("an install can be put in the team ring", r.ok && r.ring === "team", r);
+  r = await rel("?id=" + teamId);
+  check("and then gets the new version first", r.version === "1.0.108" && r.ring === "team", r);
+  r = await rel("?id=" + teamId.replace(/.$/, "x") + "&b=5");
+  check("a made-up id is just an anonymous bucket", r.version === "1.0.107", r);
+  r = await adm({ action: "widen", stage: "10" });
+  check("widening to 10 %", r.ok && r.stage === "10", r);
+  check("bucket 5 is in the first 10 %", (await rel("?b=5")).version === "1.0.108");
+  check("bucket 50 is not", (await rel("?b=50")).version === "1.0.107");
+  check("an install with no bucket is last in line", (await rel()).version === "1.0.107");
+  r = await adm({ action: "widen", stage: "all" });
+  check("everyone: and it becomes the stable version", r.ok && r.stable === "1.0.108", r);
+  check("bucket 99 gets it now", (await rel("?b=99")).version === "1.0.108");
+  r = await adm({ action: "start", version: "1.0.109" });
+  check("the next one starts from that stable", r.ok && r.stable === "1.0.108" && r.stage === "team", r);
+  r = await adm({ action: "start", version: "1.0.100" });
+  check("an older version cannot be started", r.status === 400 && r.error === "not_newer", r);
+  r = await adm({ action: "rollback" });
+  check("rollback: everyone back on the last good one", r.ok && r.version === "1.0.108" && r.stage === "all", r);
+  check("including the team", (await rel("?id=" + teamId)).version === "1.0.108");
+  r = await j(await call(env, "GET", B + "/admin/release", { headers: ADM }));
+  check("the status shows the rollout, the team and the log", r.ok && r.rollout.version === "1.0.108" &&
+        r.team.some((t) => t.id === teamId) && r.log.length >= 5, r);
+  r = await j(await call(env, "GET", B + "/admin/release"));
+  check("and is admin-only", r.status === 403);
+}
+
+// ── the fleet's health ───────────────────────────────────────────────────────
+{
+  const worker = (await import("../hq/worker/worker.js")).default;
+  const inst = env.DB._db.prepare("SELECT id, customer FROM installs WHERE id = ?").get(LUNA);
+  env.DB._db.prepare("UPDATE installs SET last_seen = ?, version = '1.0.90' WHERE id = ?")
+    .run(Math.floor(Date.now() / 1000) - 5 * 86400, inst.id);
+  env.DB._db.prepare("UPDATE rollout SET updated_at = ? WHERE id = 1").run(Math.floor(Date.now() / 1000) - 10 * 86400);
+  const rep = { routines: { runs: 40, failed: 14 }, limits: { "5h": 4, weekly: 2 }, totals: { messages: 300 } };
+  env.DB._db.prepare("INSERT OR REPLACE INTO reports (install_id, period, received_at, body) VALUES (?, '2099-W01', ?, ?)")
+    .run(inst.id, Math.floor(Date.now() / 1000), JSON.stringify(rep));
+  const before = sentTg.length;
+  r = await j(await call(env, "POST", B + "/admin/fleet/check", { headers: ADM, body: "{}" }));
+  const kinds = r.new.filter((a) => a.install === inst.id).map((a) => a.kind).sort();
+  check("a quiet, old, failing install raises its alerts", ["failures", "limits", "old_version", "silent"]
+        .every((k) => kinds.includes(k)), r.new);
+  const told = sentTg.slice(before).find((m) => m.method === "sendMessage" && String(m.chat_id) === "999");
+  check("and you are told on Telegram, by customer", told && told.text.includes(inst.customer) && /flota/.test(told.text), told);
+  const n = sentTg.length;
+  r = await j(await call(env, "POST", B + "/admin/fleet/check", { headers: ADM, body: "{}" }));
+  check("once: the next check says nothing new", r.new.filter((a) => a.install === inst.id).length === 0 &&
+        !sentTg.slice(n).some((m) => String(m.chat_id) === "999" && /flota/.test(m.text || "")), r.new);
+  env.DB._db.prepare("UPDATE installs SET last_seen = ? WHERE id = ?").run(Math.floor(Date.now() / 1000), inst.id);
+  r = await j(await call(env, "POST", B + "/admin/fleet/check", { headers: ADM, body: "{}" }));
+  check("a problem that goes away clears itself", r.cleared.some((c) => c.kind === "silent"), r.cleared);
+  r = await j(await call(env, "GET", B + "/admin/fleet", { headers: ADM }));
+  const row = r.installs.find((x) => x.id === inst.id);
+  check("the board shows each install with its open alerts", row && row.health === "red" &&
+        row.alerts.some((a) => a.kind === "failures") && !row.alerts.some((a) => a.kind === "silent"), row);
+  let waited = null;
+  await worker.scheduled({}, env, { waitUntil: (p) => { waited = p; } });
+  await waited;
+  check("the cron trigger runs the same check", waited !== null);
+}
+
+// ── support that learns ──────────────────────────────────────────────────────
+{
+  r = await j(await call(env, "POST", B + "/admin/settings", { headers: ADM, body: JSON.stringify({ key: "support_mode", value: "loud" }) }));
+  check("a setting only takes its known values", r.status === 400, r);
+  r = await j(await call(env, "POST", B + "/admin/settings", { headers: ADM, body: JSON.stringify({ key: "target_minutes", value: "20" }) }));
+  check("the response-time target can be set", r.ok && r.target_minutes === 20, r);
+  // a Telegram ticket from chat 222 (still linked above?) - make a fresh linked chat
+  const inst = { id: LUNA };
+  env.DB._db.prepare("INSERT OR REPLACE INTO tg_links (chat_id, install_id, linked_at) VALUES ('333', ?, 0)").run(inst.id);
+  await tgPost({ chat: 333, text: "No me llegan los resúmenes del lunes" });
+  const tk = env.DB._db.prepare("SELECT id FROM tickets WHERE install_id = ? ORDER BY created_at DESC LIMIT 1").get(inst.id).id;
+  env.DB._db.prepare("UPDATE tickets SET created_at = created_at - 3600 WHERE id = ?").run(tk);
+  let before = sentTg.length;
+  r = await j(await call(env, "POST", B + "/admin/fleet/check", { headers: ADM, body: "{}" }));
+  check("a ticket past the target is told once", r.late >= 1 &&
+        sentTg.slice(before).some((m) => String(m.chat_id) === "999" && /sin respuesta/.test(m.text || "")), r);
+  before = sentTg.length;
+  r = await j(await call(env, "POST", B + "/admin/fleet/check", { headers: ADM, body: "{}" }));
+  check("and not again", !sentTg.slice(before).some((m) => /sin respuesta/.test(m.text || "")));
+
+  // drafts: the answer goes to you first; "ok" sends it as written
+  r = await j(await call(env, "POST", B + "/admin/tickets/draft", { headers: ADM, body: JSON.stringify({ ticket: tk, text: "Revisa el interruptor del resumen en Inicio." }) }));
+  const draftMsg = [...sentTg].reverse().find((m) => String(m.chat_id) === "999" && /Borrador/.test(m.text || ""));
+  check("a draft is sent to you, not the customer", r.ok && draftMsg && !sentTg.slice(before).some((m) => String(m.chat_id) === "333" && /interruptor/.test(m.text || "")), r);
+  before = sentTg.length;
+  await tgPost({ chat: 999, text: "ok", reply: { message_id: draftMsg.message_id } });
+  const toCustomer = sentTg.slice(before).filter((m) => String(m.chat_id) === "333" && m.method === "sendMessage");
+  check("your «ok» sends the draft as written", toCustomer.some((m) => /interruptor del resumen/.test(m.text)), toCustomer);
+  const rateMsg = toCustomer.find((m) => m.text === "¿Te ayudó esta respuesta?");
+  check("and the customer is asked if it helped, with two buttons", rateMsg &&
+        rateMsg.reply_markup.inline_keyboard[0].length === 2, rateMsg);
+  const tkRow = env.DB._db.prepare("SELECT first_answer_at, draft, rating_asked_at FROM tickets WHERE id = ?").get(tk);
+  check("the response time is recorded and the draft cleared", tkRow.first_answer_at && tkRow.draft === null && tkRow.rating_asked_at, tkRow);
+
+  // the rating, from the right chat only
+  const cb = async (chat, data) => j(await call(env, "POST", B + "/tg/webhook", {
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.TG_WEBHOOK_SECRET },
+    body: JSON.stringify({ update_id: 9000 + Math.floor(Math.random() * 1000), callback_query: { id: "cb1", data,
+      from: { id: chat }, message: { message_id: 77, chat: { id: chat } } } }) }));
+  await cb(444, "rate:" + tk + ":0");
+  check("another chat cannot rate it", env.DB._db.prepare("SELECT rating FROM tickets WHERE id = ?").get(tk).rating === null);
+  await cb(333, "rate:" + tk + ":1");
+  check("👍 is recorded", env.DB._db.prepare("SELECT rating FROM tickets WHERE id = ?").get(tk).rating === 1);
+  check("and the question becomes a thank-you", sentTg.some((m) => m.method === "editMessageText" && /Gracias/.test(m.text)));
+
+  // the knowledge base: helped tickets wait to be written up, generically
+  r = await j(await call(env, "GET", B + "/admin/kb/pending", { headers: ADM }));
+  check("a ticket that helped is waiting for the KB, with its thread", r.ok && r.tickets.some((t) => t.id === tk && t.messages.length >= 2), r);
+  r = await j(await call(env, "POST", B + "/admin/kb", { headers: ADM, body: JSON.stringify({ ticket: tk, question: "No llega el resumen semanal", answer: "Revisa el interruptor del resumen en Inicio.", tags: "resumen" }) }));
+  check("the KB takes a written-up answer", r.ok && /^kb_/.test(r.id), r);
+  const kbId = r.id;
+  r = await j(await call(env, "GET", B + "/admin/kb/pending", { headers: ADM }));
+  check("and the ticket is no longer pending", !r.tickets.some((t) => t.id === tk));
+  await j(await call(env, "POST", B + "/admin/kb/used", { headers: ADM, body: JSON.stringify({ ids: [kbId] }) }));
+  r = await j(await call(env, "GET", B + "/admin/kb", { headers: ADM }));
+  check("the KB lists it, and counts its uses", r.kb.some((k) => k.id === kbId && k.uses === 1), r.kb);
+
+  // 👎 from the console, signed
+  const sec = env.DB._db.prepare("SELECT secret FROM installs WHERE id = ?").get(inst.id).secret;
+  before = sentTg.length;
+  r = await signedCall(inst.id, sec, "/v1/support/tickets/rate", { ticket: tk, helped: false });
+  check("the console can rate its own ticket", r.ok, r);
+  check("a 👎 reaches you", sentTg.slice(before).some((m) => String(m.chat_id) === "999" && /no le ayudó/.test(m.text || "")));
+  r = await signedCall(inst.id, sec, "/v1/support/tickets/rate", { ticket: "tk_000000000000", helped: true });
+  check("but not someone else's", r.status === 404, r);
+
+  r = await j(await call(env, "GET", B + "/admin/support/metrics", { headers: ADM }));
+  check("the metrics: response time, target, ratings, KB", r.ok && r.answered >= 1 && r.target_minutes === 20 &&
+        r.rated >= 1 && r.kb >= 1 && r.median_first_answer_min !== null, r);
+}
 
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -19,15 +19,22 @@ reads them.
 
 | Table | Key | One row per | Notes |
 |---|---|---|---|
-| `installs` | `id` (`ins_` + 20 hex) | customer computer, or a team contact | `kind`: `cliente`, or `equipo` for someone on the Olivaw team linked by Telegram before having an Olivaw (`hq_admin.py telegram-contact`). `customer` is the label you wrote on the code: the only link to a person. `consent` is JSON `{reports, support_read, support_fix, preapproved[]}`. `revoked_at` is set when they leave. HQ also stores `secret` (the install's HMAC key); it is **never exported**. |
+| `installs` | `id` (`ins_` + 20 hex) | customer computer, or a team contact | `kind`: `cliente`, or `equipo` for someone on the Olivaw team linked by Telegram before having an Olivaw (`hq_admin.py telegram-contact`). `customer` is the label you wrote on the code: the only link to a person. `consent` is JSON `{reports, support_read, support_fix, preapproved[]}`. `revoked_at` is set when they leave. `ring`: `team` gets a new version first (`hq_admin.py ring`). HQ also stores `secret` (the install's HMAC key); it is **never exported**. |
 | `codes` | `code` (10 chars, no dash) | enrolment code | `used_at` and `install_id` are set when it is used. |
 | `reports` | (`install_id`, `period`) | install × ISO week (`2026-W51`) | `body` is the weekly report as JSON; shape below. Re-sending a week replaces it. |
 | `recommendations` | `id` (`rec_…`) | recommendation you sent | `delivered_at` (picked up by their Olivaw), `answer` (`interesa`, `hecha` or `no`), `comment`. |
-| `tickets` | `id` (`tk_…`) | support question | `status`: `abierto`, `respondido`, `necesita_persona` or `cerrado`. `channel`: `consola` or `telegram`. |
+| `tickets` | `id` (`tk_…`) | support question | `status`: `abierto`, `respondido`, `necesita_persona` or `cerrado`. `channel`: `consola` or `telegram`. `first_answer_at` (response time), `rating` (1 helped / 0 did not, from «¿Te ayudó?»), `rated_at`. |
 | `ticket_messages` | `id` (`msg_…`) | message in a ticket | `who`: `cliente` or `hq`. `delivered_at` is when it reached the customer. |
 | `support_calls` | mirror: `rid` | request over the support line | the audit trail: `route`, `ok`, `error`. |
 | `fix_events` | mirror: `rid` | repair decision | `decision`: `aprobada`, `rechazada` or `deshecha`. |
 | `erasures` | mirror: `rid` | customer who left with "erase" | Tells the mirror to delete their rows too. |
+| `alerts` | mirror: `rid` | fleet problem | `kind`: `silent`, `no_report`, `old_version`, `failures`, `limits`. Opened once by the quarter-hourly check (and told to you on Telegram); `cleared_at` when it goes away by itself. |
+| `kb` | `id` (`kb_…`) | support answer that helped | Written GENERICALLY (no names, no customer data) by the support agent from tickets rated 👍. `uses`: how often it was handed to the agent. |
+
+Only in HQ, never exported: `rollout` (one row: `version`, `stage` = `team`/`10`/`50`/`all`,
+`stable`) and `rollout_log` — see `hq_admin.py release`; `settings` (`support_mode`
+= `direct`/`drafts`, `target_minutes`); the ticket columns `draft`, `rating_asked_at`,
+`kb_done`, `late_told_at`.
 
 Only in HQ, never exported: `tg_links` and `tg_link_codes` (Telegram chat IDs of the
 support bot), `tg_relay`.

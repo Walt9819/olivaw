@@ -890,3 +890,6 @@ li.bad .boot-tick{background:var(--warn); border-color:var(--warn); color:#fff;
 .planbar{height:8px;border-radius:4px;background:var(--line-2);overflow:hidden;margin:4px 0}
 .planbar i{display:block;height:100%;border-radius:4px}
 .planbar i.ok{background:var(--ok)} .planbar i.warn{background:var(--warn)} .planbar i.err{background:var(--err)}
+/* backup and move (portable.py): an option with its explanation beside it */
+.ptopt{display:flex;gap:10px;align-items:flex-start;margin-bottom:10px;cursor:pointer}
+.ptopt input{margin-top:3px;flex:none}
