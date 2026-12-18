@@ -607,6 +607,8 @@ const Map<String, (String, String)> _table = {
 
   // ── what an agent is, and where it can be talked to ──
   'Sobre este agente': ('About this agent', 'Über diesen Agenten'),
+  'Soporte por Telegram': ('Support on Telegram', 'Support über Telegram'),
+  'Abriendo el chat de soporte…': ('Opening the support chat…', 'Support-Chat wird geöffnet…'),
   'Quién es': ('Who it is', 'Wer er ist'),
   'Para qué es': ('What it is for', 'Wofür er da ist'),
   'Editar': ('Edit', 'Bearbeiten'),

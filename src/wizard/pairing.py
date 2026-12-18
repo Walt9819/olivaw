@@ -125,6 +125,10 @@ ROUTES = {
     # same kinds of things. The microphone is the phone's to guard, not ours.
     "talk/voice": "hablar",
     "talk/voice_status": "ver",
+    # Help from a person at Olivaw HQ on Telegram: a one-time link that connects the
+    # chat with this Olivaw. Any linked phone may ask; what support may SEE stays the
+    # owner's switch at the computer (hq/ is never reachable from a phone).
+    "support/telegram": "ver",
     "intercom/thread": "hablar",
     # routines, and answering what an agent asked permission for
     "cron/flags": "tareas",

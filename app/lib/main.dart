@@ -29,6 +29,7 @@ import 'theme.dart';
 import 'voice.dart';
 import 'settings.dart';
 import 'strings.dart';
+import 'support.dart';
 import 'teams.dart';
 
 Future<void> main() async {
@@ -354,7 +355,10 @@ class _LinkScreenState extends State<LinkScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(tr('Enlazar tu computadora'))),
+      appBar: AppBar(
+        title: Text(tr('Enlazar tu computadora')),
+        actions: const [SupportButton()],
+      ),
       body: ListView(padding: const EdgeInsets.all(20), children: [
         const Text('En la computadora, abre Olivaw y ve a «Tu teléfono» → «Enlazar un teléfono». Te dará una dirección y un código.'),
         const SizedBox(height: 20),
@@ -572,6 +576,7 @@ class _HomeState extends State<Home> {
         actions: [
           if (_tab == 0)
             IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
+          SupportButton(link: _link),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -910,6 +915,8 @@ class _AgentScreenState extends State<AgentScreen> {
         _gallery(st, Pile.agent);
       case 'settings':
         _openSettings();
+      case 'support':
+        openSupport(context, widget.link);
     }
   }
 
@@ -1074,6 +1081,10 @@ class _AgentScreenState extends State<AgentScreen> {
                     PopupMenuItem(
                       value: 'settings',
                       child: Text(tr('Sobre este agente')),
+                    ),
+                    PopupMenuItem(
+                      value: 'support',
+                      child: Text(tr('Soporte por Telegram')),
                     ),
                   ],
                 ),

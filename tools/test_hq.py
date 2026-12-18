@@ -231,6 +231,9 @@ def run(inst):
     from wizard import pairing
     check("unreachable from a phone", not pairing.allowed("hq/status", ["all"]) and
           not pairing.allowed("hq/consent", ["all"]))
+    check("but a linked phone may ask for the Telegram support link",
+          pairing.allowed("support/telegram", ["ver"]) and not pairing.allowed("support/telegram", [])
+          and not pairing.allowed("hq/support/telegram", ["ver", "config", "all"]))
     ssrc = io.open(os.path.join(ROOT, "src", "wizard", "wizard_server.py"), encoding="utf-8").read()
     for route in ("hq/status", "hq/enroll", "hq/consent", "hq/sent", "hq/leave",
                   "hq/report/preview", "hq/recommendation/answer"):
