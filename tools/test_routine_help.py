@@ -96,6 +96,7 @@ def _home():
     d = tempfile.mkdtemp(prefix="olivaw-rh-")
     os.environ["HERMES_HOME"] = d
     jobs = [{"id": "aa11", "name": "Recap viernes", "schedule_display": "0 17 * * 5",
+             "schedule": {"kind": "cron", "expr": "0 17 * * 5", "display": "0 17 * * 5"},
              "enabled": True, "state": "scheduled", "next_run_at": "2026-12-25T17:00:00-06:00",
              "last_status": "error", "last_error": "TimeoutError: timed out",
              "last_run_at": "2026-12-11T17:00:03-06:00",
@@ -151,6 +152,59 @@ def test_rows_carry_the_explanation_and_the_ticket_carries_no_prompt():
            "the ticket has the routine, the agent and the error")
         ok("SECRETO" not in t and "Ana" not in t, "and not the routine's prompt")
         ok(cronjobs.find(None, "zz") is None, "an unknown routine is None")
+    finally:
+        os.environ.pop("HERMES_HOME", None)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_the_phone_switch_pauses_and_resumes():
+    d = _home()
+    try:
+        calls = []
+
+        def fake(args):
+            calls.append(args)
+            path = os.path.join(d, "cron", "jobs.json")
+            data = json.load(io.open(path, encoding="utf-8"))
+            for j in data["jobs"]:
+                if j["id"] == args[2]:
+                    j["enabled"] = args[1] == "resume"
+                    j["state"] = "scheduled" if args[1] == "resume" else "paused"
+            json.dump(data, io.open(path, "w", encoding="utf-8"))
+            return {"ok": True}
+        r = cronjobs.set_enabled(None, "aa11", False, runner=fake)
+        ok(r["ok"] and r["job"]["enabled"] is False, "off pauses it: %r" % r)
+        ok(calls[-1] == ["cron", "pause", "aa11"], "through Hermes' own pause")
+        r = cronjobs.set_enabled(None, "aa11", True, runner=fake)
+        ok(r["ok"] and r["job"]["enabled"] is True and calls[-1][1] == "resume", "on resumes it")
+        n = len(calls)
+        ok(cronjobs.set_enabled(None, "aa11", True, runner=fake)["ok"] and len(calls) == n,
+           "already on: nothing to do")
+        r = cronjobs.set_enabled(None, "aa11", False,
+                                 runner=lambda a: {"ok": False, "err": "boom"})
+        ok(not r["ok"] and "boom" in r["detail"] and r["job"]["enabled"] is True,
+           "a pause that did not happen is not reported as done")
+        try:
+            cronjobs.set_enabled(None, "nope", False, runner=fake)
+            ok(False, "unknown id refused")
+        except ValueError:
+            ok(True, "unknown id refused")
+    finally:
+        os.environ.pop("HERMES_HOME", None)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_with_the_real_hermes_on_a_sandbox_home():
+    if not shutil.which("hermes"):
+        print("   (no Hermes here - skipped)")
+        return
+    d = _home()
+    try:
+        r = cronjobs.set_enabled(None, "aa11", False)
+        ok(r["ok"] and r["job"]["enabled"] is False, "real Hermes pauses it: %r" % r)
+        r = cronjobs.set_enabled(None, "aa11", True)
+        ok(r["ok"] and r["job"]["enabled"] is True and r["job"]["next_run"],
+           "and resumes it, with a next run it computed: %r" % r)
     finally:
         os.environ.pop("HERMES_HOME", None)
         shutil.rmtree(d, ignore_errors=True)

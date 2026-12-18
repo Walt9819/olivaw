@@ -1116,6 +1116,10 @@ class Handler(BaseHTTPRequestHandler):
         # Two booleans on one job. `_target_profile` decides WHICH agent's jobs.json is
         # opened - a profile name straight from the page would be a path join into
         # whatever the browser felt like naming.
+        if route == "cron/flags" and "enabled" in (body or {}):
+            # The phone's switch: pause or resume the routine itself.
+            return cronjobs.set_enabled(_target_profile(body), body.get("id", ""),
+                                        bool(body.get("enabled")))
         if route == "cron/flags":
             res = cronjobs.set_flags(_target_profile(body), body.get("id", ""),
                                      clean=body.get("clean"),

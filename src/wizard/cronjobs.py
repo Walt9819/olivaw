@@ -418,6 +418,41 @@ def retry(profile=None, job_id=""):
             "detail": "Listo: la rutina vuelve a correr en el próximo minuto."}
 
 
+def set_enabled(profile=None, job_id="", on=True, runner=None):
+    """Pause or resume a routine - the phone's switch.
+
+    Through Hermes' own `cron pause` / `cron resume`, not by editing the file: resuming has
+    to compute the next run from the schedule (cron expressions, intervals, one-shots past
+    their time), and that arithmetic is Hermes', not ours to copy. The profile goes through
+    hermes_ctl, which names it explicitly - a bare `hermes` answers for whichever profile
+    is sticky, and would pause another agent's job with the same id.
+
+    The answer is read back from disk afterwards: the switch only says "done" when the
+    routine really is paused or running again.
+    """
+    job_id = str(job_id or "").strip()
+    if not job_id:
+        raise ValueError("Falta el identificador de la tarea.")
+    before = find(profile, job_id)
+    if before is None:
+        raise ValueError("No encontré la tarea «%s» en este agente." % job_id)
+    if bool(before.get("enabled")) == bool(on):
+        return {"ok": True, "job": before}
+    if runner is None:
+        from . import hermes_ctl
+
+        def runner(args):
+            return hermes_ctl._run(args, timeout=60, profile=profile)
+    r = runner(["cron", "resume" if on else "pause", job_id]) or {}
+    after = find(profile, job_id)
+    if after is not None and bool(after.get("enabled")) == bool(on):
+        return {"ok": True, "job": after}
+    err = " ".join(str(r.get("err") or r.get("out") or "").split())[:200]
+    return {"ok": False, "job": after or before,
+            "detail": ("No pude %s la rutina%s." % ("reanudar" if on else "pausar",
+                                                    (": " + err) if err else ""))}
+
+
 def in_use(roster=None):
     """Does any routine on this machine actually use a switch?
 
