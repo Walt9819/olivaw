@@ -2590,7 +2590,7 @@ def main():
         _last = 0
     port = _free_port(_last)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    console_one.write(INSTALL_DIR, port, running_version())
+    console_one.write(INSTALL_DIR, port, running_version(), TOKEN)
     atexit.register(lambda: console_one.clear(INSTALL_DIR))
     url = "http://127.0.0.1:%d/?t=%s" % (port, TOKEN)
     # `--sos` opens straight on the help console instead of the setup flow, so a shortcut can

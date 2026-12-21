@@ -13,7 +13,7 @@ so the icon on the desktop and the header of the page it opens are the same obje
 The O is drawn as a geometric ring rather than set in a font: at 16x16 a typographic
 counter closes up into a blob, and a ring stays legible at every size Windows asks for.
 
-Run: python tools/make_icon.py   (then commit src/assets/olivaw.ico)
+Run: python tools/make_icon.py   (then commit src/assets/olivaw.ico and olivaw.icns)
 """
 
 import os
@@ -26,6 +26,7 @@ except ImportError:                                   # pragma: no cover - dev m
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "src", "assets", "olivaw.ico")
+ICNS = os.path.join(ROOT, "src", "assets", "olivaw.icns")
 # A contact sheet to eyeball the small sizes. Lives next to this tool and is NOT
 # committed: everything under src/ is copied onto every install, and this is only
 # ever looked at while designing the icon.
@@ -83,6 +84,16 @@ def build():
     frames = [icon.resize(s, Image.LANCZOS) for s in SIZES]
     frames[-1].save(OUT, format="ICO", sizes=SIZES,
                     append_images=frames[:-1])
+
+    # macOS: the same mark as an .icns for Olivaw.app (src/wizard/mac_app.py). A Mac icon
+    # sits inset on its canvas (the body is ~80% of it, Apple's grid since Big Sur), or it
+    # looks oversized next to every other app in the Dock and on the Desktop.
+    mac = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    body = int(N * 0.805)
+    mac.paste(icon.resize((body, body), Image.LANCZOS), ((N - body) // 2,) * 2,
+              icon.resize((body, body), Image.LANCZOS))
+    mac.save(ICNS, format="ICNS")
+    print("wrote %s (%d bytes)" % (ICNS, os.path.getsize(ICNS)))
 
     # A contact sheet so a human (or a model) can eyeball every size at once.
     pad, x = 12, 12

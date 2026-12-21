@@ -93,6 +93,23 @@ try:
     ok("the owner is handed its address instead",
        where == "http://127.0.0.1:%d/" % srv.server_port, where)
 
+    # With its token: the address alone loads a page on which nothing works (Marco's Mac,
+    # 2026-12-21). Only the live console's own token, never a leftover one.
+    tok = "Abc_def-0123456789xyzXYZ"
+    C.write(SAND, srv.server_port, "1.2.3", tok)
+    what, where = C.take_over(SAND, "1.2.3")
+    ok("a second double-click gets the address WITH the running console's token",
+       where == "http://127.0.0.1:%d/?t=%s" % (srv.server_port, tok), where)
+    if os.name != "nt":
+        ok("the token file is the owner's only",
+           (os.stat(os.path.join(SAND, C.TOKEN_FILE)).st_mode & 0o077) == 0)
+    note = C.read(SAND)
+    ok("a token left by another process is not handed out",
+       C.token_for(SAND, dict(note, pid=note["pid"] + 1)) == "")
+    C.clear(SAND)
+    ok("and it goes away with its console", not os.path.exists(os.path.join(SAND, C.TOKEN_FILE)))
+    C.write(SAND, srv.server_port, "1.2.3")
+
     # The one that matters: after an update, opening the console must give the NEW one.
     Fake.answer = {"app": "olivaw-console", "version": "1.0.70", "pid": 999}
     note = C.read(SAND)

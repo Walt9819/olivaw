@@ -1781,6 +1781,18 @@ def _maybe_weekly_summary():
     th.start()
 
 
+def _ensure_mac_app():
+    """macOS: Olivaw.app (with its icon) in ~/Applications and on the Desktop, kept in
+    place by the supervisor so a Mac installed before it existed gets it too."""
+    if sys.platform != "darwin":
+        return
+    try:
+        from wizard import mac_app  # noqa: PLC0415
+        mac_app.ensure(INSTALL_DIR, sys.executable, log=log)
+    except Exception as e:  # noqa: BLE001
+        log(f"mac app: could not build it ({e})")
+
+
 def _maybe_hq():
     """Olivaw HQ's daily hello - only on a computer the owner enrolled with a code;
     on every other one this is a single missing-file check."""
@@ -2095,6 +2107,7 @@ def main():
     _ensure_olivaw_plugin()
     _ensure_context_policy()
     _ensure_cron_patch()
+    _ensure_mac_app()
     _ensure_browser_skill()
     _ensure_browser_labels()
     _ensure_image_skill()

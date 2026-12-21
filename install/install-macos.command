@@ -196,17 +196,14 @@ else
   say "La configuracion final se hara en el asistente del navegador."
 fi
 
-# App shortcut: a double-clickable "Olivaw" that reopens the setup/help UI.
-# Without it the user would need a terminal to get back into the wizard.
-APPDIR="$HOME/Applications"; mkdir -p "$APPDIR"
-OPENER="$APPDIR/Olivaw.command"
-cat > "$OPENER" <<OPENEOF
-#!/bin/bash
-# Abre la configuracion / ayuda de Olivaw en el navegador.
-cd "$INSTALL_DIR" && exec "$PY" "$INSTALL_DIR/src/wizard/wizard_server.py"
-OPENEOF
-chmod +x "$OPENER"
-ok "Acceso directo creado: $OPENER (doble clic para volver a la configuracion)"
+# The app: ~/Applications/Olivaw.app with the Olivaw icon, and an alias on the Desktop.
+# Double-click opens the console in the browser - no Terminal window. Built by the same
+# code the supervisor uses to keep it in place (src/wizard/mac_app.py).
+if "$PY" "$INSTALL_DIR/src/wizard/mac_app.py" "$INSTALL_DIR"; then
+  ok "Olivaw.app creada: en Aplicaciones y en tu Escritorio (doble clic para abrir Olivaw)"
+else
+  warn "No pude crear Olivaw.app; abre Olivaw con:  \"$PY\" \"$INSTALL_DIR/src/wizard/wizard_server.py\""
+fi
 
 # supervisor at login (launchd), runs with the uv-managed Python
 PLIST="$HOME/Library/LaunchAgents/com.olivaw.supervisor.plist"

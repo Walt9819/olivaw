@@ -18,8 +18,13 @@ So, on start:
     power cut, and a pid is reused by whatever the machine starts next; this only
     believes one that still answers as a console.
 
-The note holds a pid, a port and a version. No token: that is minted per process and
-stays in it, so one console cannot be driven by a stale link somebody else is holding.
+The note holds a pid, a port and a version. The console's token - minted per process -
+is NOT in it: it goes in its own file, `console.token`, readable only by the owner's
+account, next to the pid it belongs to. Opening Olivaw while a console is already running
+used to hand the browser the address WITHOUT the token, so the page loaded and every
+button failed ("no autorizado"), with nothing on screen to say why. Found on a customer's
+Mac, 2026-12-21. The token is only handed on for the console that is actually alive
+under that pid, so a stale file cannot open anything.
 """
 
 import io
@@ -30,6 +35,7 @@ import urllib.error
 import urllib.request
 
 NOTE = "console.json"
+TOKEN_FILE = "console.token"
 
 
 def _path(install_dir):
@@ -45,7 +51,39 @@ def read(install_dir):
         return {}
 
 
-def write(install_dir, port, version):
+def write_token(install_dir, token):
+    """The running console's token, for the next double-click to find. Owner-only."""
+    path = os.path.join(install_dir or ".", TOKEN_FILE)
+    try:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "token": str(token)}, fh)
+    except OSError:
+        pass
+
+
+def token_for(install_dir, note):
+    """The token of the console described by `note`, or "" when the file is someone
+    else's (an older console's, a crashed one's)."""
+    try:
+        with io.open(os.path.join(install_dir or ".", TOKEN_FILE), encoding="utf-8") as fh:
+            got = json.load(fh)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(got, dict) or not note or got.get("pid") != note.get("pid"):
+        return ""
+    tok = str(got.get("token") or "")
+    return tok if 20 <= len(tok) <= 64 and tok.replace("-", "").replace("_", "").isalnum() \
+        else ""
+
+
+def write(install_dir, port, version, token=None):
+    if token:
+        write_token(install_dir, token)
     try:
         tmp = "%s.%d.tmp" % (_path(install_dir), os.getpid())
         with io.open(tmp, "w", encoding="utf-8") as fh:
@@ -71,6 +109,10 @@ def clear(install_dir, only_mine=True):
     got = read(install_dir)
     if only_mine and got.get("pid") not in (os.getpid(), None):
         return
+    try:
+        os.remove(os.path.join(install_dir or ".", TOKEN_FILE))
+    except OSError:
+        pass
     port = 0
     try:
         port = int(got.get("port") or 0)
@@ -147,6 +189,8 @@ def take_over(install_dir, version):
     if live is None:
         return ("start", "")
     if str(live.get("version") or "") == str(version):
-        return ("open", "http://127.0.0.1:%d/" % int(note["port"]))
+        tok = token_for(install_dir, note)
+        return ("open", "http://127.0.0.1:%d/%s" % (int(note["port"]),
+                                                    ("?t=" + tok) if tok else ""))
     retire(note)
     return ("start", "")
