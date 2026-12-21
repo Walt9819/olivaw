@@ -24,6 +24,7 @@ import filecmp
 import os
 import re
 import secrets
+import socket
 import shutil
 import ssl
 import subprocess
@@ -711,6 +712,27 @@ def start_bridge(cfg):
     return subprocess.Popen(cmd, **quiet(cwd=cfg.get("bridge_cwd", INSTALL_DIR), env=env))
 
 
+def _wait_bindable(port, timeout=40.0, step=0.5):
+    """Wait until a new process could really listen on `port` (or the time is up).
+
+    A port's last owner exiting is not the same as the port being free: on macOS/Linux it
+    sits in TIME_WAIT for tens of seconds afterwards. A bridge from before v1.0.111 refuses
+    to bind over that, so starting it a second after stopping the old one failed every time
+    on a Mac. Asking the OS beats guessing a sleep. Returns True once bindable."""
+    deadline = time.time() + timeout
+    while True:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", int(port)))
+            return True
+        except OSError:
+            if time.time() >= deadline:
+                return False
+        finally:
+            s.close()
+        time.sleep(step)
+
+
 def _free_bridge_port(cfg):
     """Kill whatever still holds the bridge port (an orphan from a previous generation).
 
@@ -721,6 +743,24 @@ def _free_bridge_port(cfg):
     if not m:
         return
     port = m.group(1)
+    if os.name != "nt":
+        # macOS / Linux: netstat -ano and taskkill do not exist there, so this used to do
+        # nothing at all - silently - and an orphan kept the port forever.
+        try:
+            out = subprocess.run(["lsof", "-nP", "-ti", "tcp:%s" % port, "-sTCP:LISTEN"],
+                                 **quiet(capture_output=True, text=True, timeout=30)).stdout
+        except Exception:  # noqa: BLE001
+            out = ""
+        for pid in {p.strip() for p in out.split() if p.strip().isdigit()}:
+            if int(pid) == os.getpid():
+                continue
+            log(f"freeing port {port}: stopping leftover process {pid}")
+            try:
+                os.kill(int(pid), 15)
+            except Exception:  # noqa: BLE001
+                pass
+        _wait_bindable(int(port))
+        return
     try:
         out = subprocess.run(["netstat", "-ano"],
                              **quiet(capture_output=True, text=True, timeout=30)).stdout

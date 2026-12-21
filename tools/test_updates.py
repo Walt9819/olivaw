@@ -428,6 +428,28 @@ def main():
             setattr(L, k, v)
         shutil.rmtree(tmp, ignore_errors=True)
 
+    section("a Mac: a port that was just used is waited for, not fought")
+    import socket as _so
+    held = _so.socket(_so.AF_INET, _so.SOCK_STREAM)
+    held.bind(("127.0.0.1", 0))
+    held.listen(1)
+    busy = held.getsockname()[1]
+    t0 = time.time()
+    check("a port still held is not called free", L._wait_bindable(busy, timeout=1.0, step=0.2)
+          is False and time.time() - t0 >= 0.9)
+    held.close()
+    check("and once it is let go, it is", L._wait_bindable(busy, timeout=5.0, step=0.2) is True)
+    src = io.open(os.path.join(ROOT, "src", "launcher.py"), encoding="utf-8").read()
+    check("freeing a port has a macOS/Linux branch (lsof), not only netstat/taskkill",
+          '"lsof"' in src and 'if os.name != "nt":' in src)
+    import claude_bridge as _B
+    check("the bridge refuses address reuse only on Windows",
+          _B.ExclusiveHTTPServer.allow_reuse_address == (os.name != "nt"))
+    wsrc = io.open(os.path.join(ROOT, "src", "wizard", "wizard_server.py"), encoding="utf-8").read()
+    check("a console that outlived an update replaces itself, keeping its token",
+          "def _stale_watch" in wsrc and "OLIVAW_CONSOLE_TOKEN=TOKEN" in wsrc
+          and "--no-open" in wsrc)
+
     section("which asset on the release is the update")
     # A release carries more than the payload: a phone APK, an installer, and - the one
     # that bites - a Mac installer that is itself a .zip. "The first zip" picked whatever

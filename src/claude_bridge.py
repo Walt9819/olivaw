@@ -2097,7 +2097,14 @@ class ExclusiveHTTPServer(ThreadingHTTPServer):
     # Bind exclusively so a second bridge can't silently stack on the same port
     # (Windows SO_REUSEADDR otherwise allows multiple listeners — the cause of
     # stale-code instances serving requests after a "restart").
-    allow_reuse_address = False
+    #
+    # Windows ONLY. On macOS and Linux SO_REUSEADDR means something else: it never lets
+    # two processes listen on one port (that is SO_REUSEPORT), it only lets a new one bind
+    # a port the old one left in TIME_WAIT. Refusing it there meant every update - which
+    # stops the bridge and starts the new one a second later - failed to bind for ~20-30 s
+    # ("Address already in use"), timed out its health check and rolled back. Found on a
+    # customer's Mac, 2026-12-21.
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
 

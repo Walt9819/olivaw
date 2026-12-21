@@ -110,9 +110,18 @@ LAUNCHER_PY = (_INSTALLED_LAUNCHER if os.path.isfile(_INSTALLED_LAUNCHER)
 TEST_PORT = 8788
 TEST_URL = "http://127.0.0.1:%d" % TEST_PORT
 
-TOKEN = secrets.token_urlsafe(24)
+# A console that replaces itself after an update hands its token to the new one, so the
+# page the owner already has open keeps working instead of answering "no autorizado".
+_INHERITED = os.environ.pop("OLIVAW_CONSOLE_TOKEN", "")
+TOKEN = (_INHERITED if 20 <= len(_INHERITED) <= 64 and _INHERITED.replace("-", "").replace(
+    "_", "").isalnum() else "") or secrets.token_urlsafe(24)
 
 _RUNNING = None
+
+# Requests being served right now, and when the last one ended: a console never replaces
+# itself in the middle of somebody's click.
+_BUSY = {"n": 0, "last": 0.0}
+_BUSY_LOCK = threading.Lock()
 
 
 def _version_on_disk():
@@ -834,6 +843,16 @@ class Handler(BaseHTTPRequestHandler):
             self._static(self.path)
 
     def do_POST(self):
+        with _BUSY_LOCK:
+            _BUSY["n"] += 1
+        try:
+            self._do_post()
+        finally:
+            with _BUSY_LOCK:
+                _BUSY["n"] -= 1
+                _BUSY["last"] = time.time()
+
+    def _do_post(self):
         if not self.path.startswith("/api/"):
             self.send_error(404)
             return
@@ -2464,6 +2483,52 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": False, "detail": "Acción desconocida."}
 
 
+# ── a console that outlived an update ───────────────────────────────────────────────
+#
+# The supervisor updates `src/` underneath every process, and restarts the ones it owns.
+# The console is not one of them: on Windows it is opened from the desktop and closed
+# again, but the Mac installer starts it once and leaves it running for days. Python does
+# not reload a module because its file changed, so that console went on running the code
+# it started with - which is how a fix that was on disk ("1.0.110") never ran: the code
+# the owner typed into it went through the old, broken keychain call. Found 2026-12-21.
+#
+# So a console that sees a newer version on disk starts its replacement - same port, same
+# token, no new browser tab - once nobody has been using it for a few seconds. The new one
+# retires this one by itself (console_one.take_over: a different version gets retired).
+STALE_EVERY_S = 15
+STALE_QUIET_S = 10
+
+
+def _stale_watch():
+    spawned = 0.0
+    while True:
+        time.sleep(STALE_EVERY_S)
+        try:
+            on_disk = _version_on_disk()
+            if not on_disk or on_disk == running_version():
+                continue
+            with _BUSY_LOCK:
+                busy = _BUSY["n"] or time.time() - _BUSY["last"] < STALE_QUIET_S
+            if busy or time.time() - spawned < 90:
+                continue
+            spawned = time.time()
+            _respawn()
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _respawn():
+    args = [sys.executable, os.path.abspath(__file__)] + \
+        [a for a in sys.argv[1:] if a != "--no-open"] + ["--no-open"]
+    env = dict(os.environ, OLIVAW_CONSOLE_TOKEN=TOKEN)
+    extra = ({"creationflags": CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+             else {"start_new_session": True})
+    subprocess.Popen(args, **quiet(env=env, cwd=os.path.dirname(os.path.abspath(__file__)),
+                                   close_fds=True, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   **extra))
+
+
 def _shutdown():
     stop_test_bridge()
     os._exit(0)
@@ -2538,10 +2603,12 @@ def main():
                         else "Asistente de configuración de Hermes"))
     print("  Abre esta dirección en tu navegador si no se abre sola:\n")
     print("   ", url, "\n")
-    try:
-        webbrowser.open(url)
-    except Exception:  # noqa: BLE001
-        pass
+    if "--no-open" not in sys.argv[1:]:
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=_stale_watch, name="stale-console", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
