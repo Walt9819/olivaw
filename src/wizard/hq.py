@@ -265,7 +265,14 @@ def enroll(install_dir, code):
     _record(install_dir, "/v1/enroll", dict(body, code="(el código)"))
     if st != 200 or not data.get("ok") or not data.get("install_id") or not data.get("secret"):
         return {"ok": False, "detail": _say(data, st)}
-    _vault()._seal(install_dir, SECRET_KEY, data["secret"])
+    try:
+        _vault()._seal(install_dir, SECRET_KEY, data["secret"])
+    except Exception as e:  # noqa: BLE001
+        # HQ has already used up the code by now, so say exactly that: a retry with the
+        # same code cannot work, and "error" alone sent the customer round in circles.
+        return {"ok": False, "detail": "Olivaw HQ aceptó el código, pero esta computadora no "
+                                       "pudo guardar su llave (%s). Pide un código nuevo; "
+                                       "este ya quedó usado." % str(e)[:200]}
     with _lock:
         save(install_dir, {"install_id": data["install_id"], "url": base,
                            "enrolled_at": time.time(), "consent": default_consent()})

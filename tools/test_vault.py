@@ -21,6 +21,7 @@ The four that matter most, in order:
 Run: python tools/test_vault.py
 """
 
+import base64
 import io
 import os
 import shutil
@@ -529,7 +530,7 @@ class _Fake(object):
 def _fake_run(cmd, **kw):
     _ran.append((list(cmd), kw.get("input")))
     if cmd[0] == "security" and "find-generic-password" in cmd:
-        return _Fake(SECRET + "\n")
+        return _Fake("b64:" + base64.b64encode(SECRET.encode("utf-8")).decode() + "\n")
     if cmd[0] == "secret-tool" and cmd[1] == "lookup":
         return _Fake(SECRET)
     return _Fake()
@@ -547,13 +548,25 @@ try:
     _ran[:] = []
     V._seal(SAND, "heraldo/google/password", SECRET)
     cmd, sent = _ran[-1]
-    ok("macOS: it is written with security(1)",
-       cmd[:2] == ["security", "add-generic-password"], cmd)
-    ok("and updates in place rather than piling up copies", "-U" in cmd, cmd)
-    ok("and the password goes in on stdin, never in the command line",
-       sent == SECRET and SECRET not in " ".join(cmd), cmd)
+    # Through `security -i`, the command on stdin with the value as hex. A bare `-w` at the
+    # end of the command prompts on a TERMINAL, which the console does not have - every
+    # save on a Mac failed that way (found when an HQ enrolment broke, 2026-12-21).
+    ok("macOS: it is written with security(1), in interactive mode",
+       cmd == ["security", "-i"], cmd)
+    ok("and updates in place rather than piling up copies",
+       sent.startswith("add-generic-password -U "), sent)
+    ok("and the password is never in the command line, nor plain on stdin",
+       SECRET not in " ".join(cmd) and SECRET not in sent
+       and ("b64:" + base64.b64encode(SECRET.encode("utf-8")).decode()).encode().hex() in sent,
+       sent)
+    ok("never the bare -w that asks on a terminal", " -w" not in sent, sent)
     ok("and the slot is this agent's, this site's, this field's",
-       "heraldo/google/password" in cmd, cmd)
+       '-a "heraldo/google/password"' in sent, sent)
+    try:
+        V.keychain_command('x" ; delete-keychain', "v")
+        ok("a key name cannot smuggle a second command", False)
+    except ValueError:
+        ok("a key name cannot smuggle a second command", True)
     ok("macOS: reading it back asks for the same slot",
        V._unseal(SAND, "heraldo/google/password") == SECRET, _ran[-1][0])
     _ran[:] = []

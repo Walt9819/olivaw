@@ -48,6 +48,7 @@ import json
 import math
 import os
 import platform
+import re
 import struct
 import subprocess
 import threading
@@ -241,6 +242,37 @@ class Locked(Exception):
     """There is a passphrase on this machine and nobody has typed it yet."""
 
 
+def keychain_command(key, value):
+    """The line `security -i` reads from stdin to store one value.
+
+    `-w` with no value at the END of the command does not read stdin: macOS asks for the
+    password on a TERMINAL, twice. The console has no terminal, so every save failed - and
+    an HQ enrolment, which saves its secret right after HQ has used up the code, failed in
+    a way the customer could not retry. `-w value` as an argument works but shows the value
+    to anyone running `ps`. So: interactive mode, with the command on stdin, and the value
+    as hex (`-X`), which needs no quoting whatever it contains."""
+    # The names are ours ("heraldo/google/password"), but they sit inside quotes on a line
+    # `security -i` parses: a quote, a backslash or a line break could end the command.
+    for name in (key or "", SERVICE):
+        if not name or len(name) > 200 or re.search(r'["\\\x00-\x1f]', name):
+            raise ValueError("nombre de llave inválido")
+    # The stored bytes are "b64:" + base64 of the value: plain ASCII, so reading it back
+    # with `find-generic-password -w` prints text rather than hex whatever the value held.
+    hexval = ("b64:" + base64.b64encode(value.encode("utf-8")).decode("ascii")).encode(
+        "ascii").hex()
+    return 'add-generic-password -U -s "%s" -a "%s" -X %s\n' % (SERVICE, key, hexval)
+
+
+def keychain_store(key, value, run=None):
+    r = (run or subprocess.run)(["security", "-i"], input=keychain_command(key, value),
+                                text=True, capture_output=True, timeout=30)
+    # `security -i` exits 0 even when a command inside it failed; it says so on stderr.
+    err = (getattr(r, "stderr", "") or "").strip()
+    if getattr(r, "returncode", 1) != 0 or err:
+        raise RuntimeError("El llavero de macOS no guardó la llave: %s"
+                           % (err[:200] or "error desconocido"))
+
+
 def _sealed_path(install_dir):
     return _path(install_dir, SEALED)
 
@@ -270,11 +302,7 @@ def _seal(install_dir, key, value, extra=b""):
         _write_json(_path(install_dir, SEALED), sealed)
         return
     if kind == "keychain":
-        # -U updates in place; -w takes the value as an argument, which is visible in
-        # `ps` for the instant the command runs, so it goes on stdin instead.
-        subprocess.run(["security", "add-generic-password", "-U", "-s", SERVICE,
-                        "-a", key, "-w"], input=value, text=True, check=True,
-                       capture_output=True)
+        keychain_store(key, value)
         return
     subprocess.run(["secret-tool", "store", "--label=Olivaw", "service", SERVICE,
                     "account", key], input=value, text=True, check=True,
@@ -301,7 +329,16 @@ def _unseal(install_dir, key, extra=b""):
     if kind == "keychain":
         r = subprocess.run(["security", "find-generic-password", "-s", SERVICE,
                             "-a", key, "-w"], text=True, capture_output=True)
-        return r.stdout.rstrip("\n") if r.returncode == 0 else None
+        if r.returncode != 0:
+            return None
+        got = r.stdout.rstrip("\n")
+        # Stored as "b64:..." (keychain_command) so `-w` always prints it as text.
+        if got.startswith("b64:"):
+            try:
+                return base64.b64decode(got[4:]).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                return None
+        return got
     r = subprocess.run(["secret-tool", "lookup", "service", SERVICE, "account", key],
                        text=True, capture_output=True)
     return r.stdout if r.returncode == 0 and r.stdout else None
