@@ -352,6 +352,10 @@ def rollout_target(opener=None):
     v = d.get("version")
     if not v or not re.match(r"^\d+\.\d+\.\d+$", str(v)) or vtuple(v) < ROLLOUT_MIN:
         return None, True
+    # Going DOWN only when HQ says it is a rollback. A computer ahead of the version it is
+    # offered (a fresh install takes GitHub's latest) keeps what it has.
+    if vtuple(v) < vtuple(read_version()) and not d.get("downgrade"):
+        return read_version(), True
     return str(v), True
 
 

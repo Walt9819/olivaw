@@ -297,6 +297,14 @@ def main():
         v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": "1.0.100"}))
         check("a version older than the first that asks HQ is never obeyed",
               (v, ok) == (None, True), (v, ok))
+        io.open(L.VERSION_FILE, "w", encoding="utf-8").write("1.0.109\n")
+        v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": "1.0.108"}))
+        check("a computer ahead of what HQ offers keeps its version (a fresh install)",
+              (v, ok) == ("1.0.109", True), (v, ok))
+        v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": "1.0.108",
+                                                 "downgrade": True}))
+        check("but a real rollback takes it down", (v, ok) == ("1.0.108", True), (v, ok))
+        io.open(L.VERSION_FILE, "w", encoding="utf-8").write("1.0.30\n")
         v, ok = L.rollout_target(opener=hq_says({"ok": True, "version": None}))
         check("no rollout: use the latest", (v, ok) == (None, True))
 

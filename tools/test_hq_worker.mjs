@@ -383,8 +383,10 @@ const LUNA = fresh.install_id;
   check("the next one starts from that stable", r.ok && r.stable === "1.0.108" && r.stage === "team", r);
   r = await adm({ action: "start", version: "1.0.100" });
   check("an older version cannot be started", r.status === 400 && r.error === "not_newer", r);
+  check("a normal rollout never tells anyone to go down", (await rel("?b=5")).downgrade === false);
   r = await adm({ action: "rollback" });
   check("rollback: everyone back on the last good one", r.ok && r.version === "1.0.108" && r.stage === "all", r);
+  check("and only a rollback says «go down»", (await rel("?b=5")).downgrade === true);
   check("including the team", (await rel("?id=" + teamId)).version === "1.0.108");
   r = await j(await call(env, "GET", B + "/admin/release", { headers: ADM }));
   check("the status shows the rollout, the team and the log", r.ok && r.rollout.version === "1.0.108" &&
@@ -496,6 +498,25 @@ const LUNA = fresh.install_id;
   r = await j(await call(env, "GET", B + "/admin/support/metrics", { headers: ADM }));
   check("the metrics: response time, target, ratings, KB", r.ok && r.answered >= 1 && r.target_minutes === 20 &&
         r.rated >= 1 && r.kb >= 1 && r.median_first_answer_min !== null, r);
+}
+
+// ── a code whose install never connected can be used again (Marco's Mac, 2026-12-21) ──
+{
+  r = await j(await call(env, "POST", B + "/admin/codes", { headers: ADM, body: JSON.stringify({ customer: "Marco" }) }));
+  const mcode = r.code;
+  const first = await j(await call(env, "POST", B + "/v1/enroll", { body: JSON.stringify({ code: mcode, version: "1.0.108", os: "Darwin" }) }));
+  check("the first try enrols", first.ok, first);
+  const again = await j(await call(env, "POST", B + "/v1/enroll", { body: JSON.stringify({ code: mcode, version: "1.0.109", os: "Darwin" }) }));
+  check("its install never connected: the same code works again, same install", again.ok && again.install_id === first.install_id, again);
+  check("with a NEW secret", again.secret && again.secret !== first.secret);
+  r = await signedCall(first.install_id, first.secret, "/v1/hello", {});
+  check("the old secret is dead", r.status === 401, r);
+  const other = await j(await call(env, "POST", B + "/v1/enroll", { body: JSON.stringify({ code: mcode, os: "Windows" }) }));
+  check("but not from another kind of machine", other.status === 403, other);
+  r = await signedCall(again.install_id, again.secret, "/v1/hello", { version: "1.0.109", consent: { reports: false } });
+  check("once it connects", r.ok, r);
+  const late = await j(await call(env, "POST", B + "/v1/enroll", { body: JSON.stringify({ code: mcode, os: "Darwin" }) }));
+  check("the code is spent for good", late.status === 403, late);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

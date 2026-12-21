@@ -151,9 +151,26 @@ async function enroll(request, env) {
   const code = normCode(body.code);
   if (!code) return json({ ok: false, error: "bad_code" }, 400);
   const row = await env.DB.prepare(
-    "SELECT code, customer, expires_at, used_at FROM codes WHERE code = ?").bind(code).first();
-  if (!row || row.used_at || row.expires_at < now()) {
+    "SELECT code, customer, expires_at, used_at, install_id FROM codes WHERE code = ?").bind(code).first();
+  if (!row || row.expires_at < now()) {
     return json({ ok: false, error: "bad_code" }, 403);
+  }
+  if (row.used_at) {
+    // A code whose install NEVER connected (no hello, no consent ever recorded) can be used
+    // again from the same kind of machine within a week: the enrolment broke on the
+    // customer's side after HQ had answered (it happened on a Mac whose keychain could not
+    // save the secret), and a dead code left them stuck. The install is kept, with a NEW
+    // secret, so nothing written with the old one can ever be used.
+    const inst = row.install_id ? await env.DB.prepare(
+      "SELECT id, os, consent, revoked_at FROM installs WHERE id = ?").bind(row.install_id).first() : null;
+    const fresh = inst && !inst.revoked_at && inst.consent === null && row.used_at > now() - 7 * 86400 &&
+      (!inst.os || inst.os === short(body.os, 32));
+    if (!fresh) return json({ ok: false, error: "bad_code" }, 403);
+    const secret = b64url(randomBytes(32));
+    await env.DB.prepare("UPDATE installs SET secret = ?, last_seen = ?, version = ? WHERE id = ? AND consent IS NULL")
+      .bind(secret, now(), short(body.version, 32), inst.id).run();
+    log("re_enrolled", { install: inst.id });
+    return json({ ok: true, install_id: inst.id, secret, hq: "Olivaw HQ" });
   }
   const id = "ins_" + hex(randomBytes(10));
   const secret = b64url(randomBytes(32));
@@ -936,7 +953,7 @@ async function bucketOf(id) {
 }
 
 async function releaseFor(env, id, bucket) {
-  const r = await env.DB.prepare("SELECT version, stage, stable FROM rollout WHERE id = 1").first();
+  const r = await env.DB.prepare("SELECT version, stage, stable, note FROM rollout WHERE id = 1").first();
   if (!r) return { version: null, stage: null };
   let team = false, b = Number.isInteger(bucket) && bucket >= 0 && bucket < 100 ? bucket : 99;
   if (id) {
@@ -949,7 +966,10 @@ async function releaseFor(env, id, bucket) {
   }
   const pct = STAGE_PCT[r.stage] ?? 0;
   const newer = team || pct >= 100 || b < pct;
-  return { version: newer ? r.version : r.stable, stage: r.stage, ring: team ? "team" : "" };
+  // `downgrade`: only after `release rollback`. Otherwise a computer that is AHEAD of what
+  // it is offered (a fresh install takes GitHub's latest) keeps what it has.
+  return { version: newer ? r.version : r.stable, stage: r.stage, ring: team ? "team" : "",
+           downgrade: r.note === "rollback" };
 }
 
 async function release(request, env, url) {
@@ -994,7 +1014,8 @@ async function releaseAdmin(request, env) {
     "INSERT INTO rollout (id, version, stage, stable, updated_at, note) VALUES (1, ?, ?, ?, ?, ?) " +
     "ON CONFLICT(id) DO UPDATE SET version = excluded.version, stage = excluded.stage, " +
     "stable = excluded.stable, updated_at = excluded.updated_at, note = excluded.note")
-    .bind(next.version, next.stage, next.stable, now(), short(body.note, 300) || null).run();
+    .bind(next.version, next.stage, next.stable, now(),
+          action === "rollback" ? "rollback" : (short(body.note, 300) || null)).run();
   await env.DB.prepare(
     "INSERT INTO rollout_log (at, action, version, stage, stable) VALUES (?, ?, ?, ?, ?)")
     .bind(now(), action, next.version, next.stage, next.stable).run();
