@@ -172,6 +172,51 @@ class Native {
     }
   }
 
+  /// Jump to [ms] in what is playing or paused.
+  static Future<bool> playSeek(int ms) async {
+    try {
+      return await _ch.invokeMethod<bool>('playSeek', {'ms': ms}) ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// {pos, dur, playing} of the player, paused or not; null when nothing is loaded.
+  static Future<Map<String, dynamic>?> playState() async {
+    try {
+      final m = await _ch.invokeMethod<Map>('playState');
+      return m?.cast<String, dynamic>();
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Open a PDF for reading in the app. Returns its page count.
+  static Future<int> pdfOpen(Uint8List bytes) async {
+    try {
+      return await _ch.invokeMethod<int>('pdfOpen', {'bytes': bytes}) ?? 0;
+    } on PlatformException catch (e) {
+      throw NativeError(e.code, e.message ?? 'No pude abrir este PDF.');
+    }
+  }
+
+  /// One page of the open PDF, as a PNG [width] pixels wide.
+  static Future<Uint8List?> pdfPage(int index, int width) async {
+    try {
+      return await _ch.invokeMethod<Uint8List>('pdfPage', {'index': index, 'width': width});
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<void> pdfClose() async {
+    try {
+      await _ch.invokeMethod('pdfClose');
+    } on PlatformException {
+      // nothing open
+    }
+  }
+
   static Future<void> playStop() async {
     try {
       await _ch.invokeMethod('playStop');

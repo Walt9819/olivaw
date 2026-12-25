@@ -442,7 +442,7 @@ const CANNED = {
                    file: { id: "up-1", name: "informe.pdf", size: 1234, kind: "file",
                            path: "C:/ws/main/adjuntos/informe.pdf",
                            mime: "application/pdf" } },
-  "talk/file": { ok: true, name: "informe.pdf", mime: "application/pdf", size: 2,
+  "talk/file": { ok: true, name: "informe.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size: 2,
                  data_b64: "aGk=" },
   "talk/send": { ok: true, reply: "Hola, soy tu agente.", session_id: "sess-1" },
   "cron/list": {
@@ -1504,7 +1504,7 @@ console.log("\n=== the chat carries files, both ways ===");
   CANNED["talk/send"] = { ok: true, session_id: "sess-1", reply: "Aqu\u00ed lo tienes.",
     files: [{ kind: "image", name: "grafica.png", human: "12 KB",
               data_url: "data:image/png;base64,AAAA" },
-            { kind: "file", name: "informe.pdf", human: "2 KB", id: "g1" },
+            { kind: "file", name: "informe.docx", human: "2 KB", id: "g1" },
             { kind: "file", name: "enorme.zip", human: "60 MB", folder: "C:/ws/main" }] };
   OL.TALK.busy = false;
   getEl("tkInput").value = "p\u00e1samelo";
@@ -1531,7 +1531,7 @@ console.log("\n=== the chat carries files, both ways ===");
   ok("pressing it asks for that file by its id", grab && grab.body.id === "g1",
      JSON.stringify(grab && grab.body));
   ok("and the browser is handed something to save, under its own name",
-     CREATED.length && CREATED[CREATED.length - 1].download === "informe.pdf",
+     CREATED.length && CREATED[CREATED.length - 1].download === "informe.docx",
      JSON.stringify(CREATED.map((c) => c.download)));
   ok("by clicking it, which is what actually starts the download", CLICKED.length > 0);
 

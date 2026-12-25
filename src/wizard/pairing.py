@@ -119,6 +119,12 @@ ROUTES = {
     "talk/turns/drop": "hablar",
     # Everything this agent has made, not only what came up in one conversation.
     "talk/outbox": "hablar",
+    # Conversations in motion across agents, and routine results (activity.py): reading
+    # them is reading conversations, so the same permission.
+    "activity/inbox": "hablar",
+    "activity/routines": "hablar",
+    "activity/runs": "hablar",
+    "activity/run": "hablar",
     "talk/file": "hablar",
     "talk/attach": "hablar",
     # A voice note is a message like any other: the same permission, because it says the

@@ -91,6 +91,12 @@ class MainActivity : FlutterActivity() {
             "recordResume" -> recordResume(result)
             "playPause" -> playPause(result)
             "playResume" -> playResume(result)
+            "playSeek" -> playSeek(call.argument<Int>("ms") ?: 0, result)
+            "playState" -> playState(result)
+            "pdfOpen" -> pdfOpen(call.argument<ByteArray>("bytes"), result)
+            "pdfPage" -> pdfPage(call.argument<Int>("index") ?: 0,
+                                 call.argument<Int>("width") ?: 1200, result)
+            "pdfClose" -> { pdfClose(); result.success(true) }
             else -> result.notImplemented()
         }
     }
@@ -479,6 +485,87 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             result.success(false)
         }
+    }
+
+    /** Jump to a point in what is playing (or paused): the audio viewer's slider. */
+    private fun playSeek(ms: Int, result: MethodChannel.Result) {
+        val mp = player
+        if (mp == null) { result.success(false); return }
+        try {
+            mp.seekTo(ms.coerceAtLeast(0))
+            result.success(true)
+        } catch (e: Exception) {
+            result.success(false)
+        }
+    }
+
+    /**
+     * Where the player is, paused or not. playPosition answers -1 while paused, which is
+     * right for a voice note's bubble and wrong for a player with a slider: a paused
+     * track still has a place.
+     */
+    private fun playState(result: MethodChannel.Result) {
+        val mp = player
+        if (mp == null) { result.success(null); return }
+        try {
+            result.success(mapOf("pos" to mp.currentPosition, "dur" to mp.duration,
+                                 "playing" to mp.isPlaying))
+        } catch (e: Exception) {
+            result.success(null)
+        }
+    }
+
+    // ── PDF, read in the app ──────────────────────────────────────────────────────────
+    //
+    // Android has rendered PDF pages since 5.0 (PdfRenderer), so reading one needs no
+    // other app and no library: the file goes to the cache, each page is drawn to a
+    // bitmap when the viewer scrolls to it, and comes back as a PNG. One document open at
+    // a time, like the player.
+    private var pdf: android.graphics.pdf.PdfRenderer? = null
+    private var pdfFd: android.os.ParcelFileDescriptor? = null
+    private var pdfFile: File? = null
+
+    private fun pdfOpen(bytes: ByteArray?, result: MethodChannel.Result) {
+        pdfClose()
+        if (bytes == null || bytes.isEmpty()) { result.error("empty", "El PDF está vacío.", null); return }
+        try {
+            val f = File(cacheDir, "view.pdf")
+            f.writeBytes(bytes)
+            val fd = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            val r = android.graphics.pdf.PdfRenderer(fd)
+            pdf = r; pdfFd = fd; pdfFile = f
+            result.success(r.pageCount)
+        } catch (e: Exception) {
+            pdfClose()
+            result.error("pdf", "No pude abrir este PDF (" + (e.message ?: "?") + ").", null)
+        }
+    }
+
+    private fun pdfPage(index: Int, width: Int, result: MethodChannel.Result) {
+        val r = pdf
+        if (r == null || index < 0 || index >= r.pageCount) { result.error("pdf", "Página no válida.", null); return }
+        try {
+            r.openPage(index).use { page ->
+                val w = width.coerceIn(200, 2400)
+                val h = (w.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
+                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                val out = ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                bmp.recycle()
+                result.success(out.toByteArray())
+            }
+        } catch (e: Exception) {
+            result.error("pdf", e.message, null)
+        }
+    }
+
+    private fun pdfClose() {
+        try { pdf?.close() } catch (e: Exception) { /* already closed */ }
+        try { pdfFd?.close() } catch (e: Exception) { /* already closed */ }
+        try { pdfFile?.delete() } catch (e: Exception) { /* gone */ }
+        pdf = null; pdfFd = null; pdfFile = null
     }
 
     private fun stopPlayer() {

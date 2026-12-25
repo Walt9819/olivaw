@@ -28,6 +28,7 @@ import 'outbox.dart';
 import 'theme.dart';
 import 'voice.dart';
 import 'settings.dart';
+import 'activity.dart';
 import 'approvals.dart';
 import 'strings.dart';
 import 'support.dart';
@@ -569,6 +570,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  /// Open agent [slug]'s chat at conversation [sid] - from the Conversaciones panel.
+  /// The chat resumes whatever thread is recorded as open for that agent, so recording
+  /// it first is all it takes.
+  Future<void> _openAt(BuildContext c, String slug, String sid) async {
+    Agent? a;
+    for (final x in _agents) {
+      if (x.slug == slug) a = x;
+    }
+    if (a == null) return;
+    _openThreads[slug] = sid;
+    await Store.saveThreads(_openThreads);
+    if (c.mounted) _open(c, a);
+  }
+
   /// Open one agent's screen, from the roster or from a team.
   void _open(BuildContext c, Agent a) {
     Navigator.push<bool>(
@@ -587,9 +602,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       appBar: AppBar(
         title: Text([
           tr('Tus agentes'),
+          tr('Conversaciones'),
+          tr('Rutinas'),
           tr('Equipos'),
           tr('Uso'),
-        ][_tab.clamp(0, 2)]),
+        ][_tab.clamp(0, 4)]),
         actions: [
           if (_tab == 0)
             IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
@@ -598,11 +615,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab.clamp(0, 2),
+        selectedIndex: _tab.clamp(0, 4),
         onDestinationSelected: (i) => setState(() => _tab = i),
+        labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
         destinations: [
           NavigationDestination(
               icon: const Icon(Icons.people_outline), label: tr('Agentes')),
+          NavigationDestination(
+              icon: const Icon(Icons.forum_outlined), label: tr('Conversaciones')),
+          NavigationDestination(
+              icon: const Icon(Icons.event_repeat_outlined), label: tr('Rutinas')),
           NavigationDestination(
               icon: const Icon(Icons.workspaces_outline), label: tr('Equipos')),
           NavigationDestination(
@@ -610,12 +632,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
       body: _tab == 1
+          ? ConversationsTab(link: _link, onOpen: (slug, sid) => _openAt(context, slug, sid))
+          : _tab == 2
+          ? RoutinesPanel(link: _link)
+          : _tab == 3
           ? TeamsTab(
               link: _link,
               agents: _agents,
               onOpenAgent: (a) => _open(context, a),
             )
-          : _tab == 2
+          : _tab == 4
               ? UsageTab(link: _link, agents: _agents)
               : RefreshIndicator(
         onRefresh: _refresh,

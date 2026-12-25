@@ -1155,6 +1155,25 @@ class Handler(BaseHTTPRequestHandler):
                     res["patch"] = {"ok": False, "state": "error", "detail": str(e)}
             return res
 
+        # What is going on across every agent (activity.py): conversations in motion,
+        # and what the routines produced - kept apart, because they are read differently.
+        if route == "activity/inbox":
+            from . import activity  # noqa: PLC0415
+            return activity.inbox(intercom.roster(INSTALL_DIR), talk.profile_home,
+                                  limit=int(body.get("limit") or 40))
+        if route == "activity/routines":
+            from . import activity  # noqa: PLC0415
+            return activity.routines(intercom.roster(INSTALL_DIR), talk.profile_home)
+        if route == "activity/runs":
+            from . import activity  # noqa: PLC0415
+            return activity.runs(talk.profile_home(_target_profile(body)),
+                                 str(body.get("job") or ""), int(body.get("limit") or 20),
+                                 str(body.get("before") or ""))
+        if route == "activity/run":
+            from . import activity  # noqa: PLC0415
+            return activity.run(talk.profile_home(_target_profile(body)),
+                                str(body.get("job") or ""), str(body.get("file") or ""))
+
         # The owner's Monday summary (weekly_summary.py): the last one, and its switch.
         if route == "summary/get":
             from . import weekly_summary  # noqa: PLC0415

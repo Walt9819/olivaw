@@ -19,6 +19,7 @@ import 'native.dart';
 import 'theme.dart';
 import 'loading.dart';
 import 'strings.dart';
+import 'viewers.dart';
 
 /// Fetched file bytes, by grant id. Deliberately not persisted: an id is only good while
 /// the computer still remembers granting it.
@@ -320,6 +321,9 @@ class Attachment extends StatelessWidget {
     try {
       final bytes = await fetch();
       if (bytes == null) return;
+      // Read it here when this app can (viewers.dart): Markdown, text, CSV, HTML,
+      // audio, PDF. Only the rest goes to whatever app the phone has.
+      if (context.mounted && await openViewer(context, _name, bytes)) return;
       await Native.openFile(_name, bytes);
     } on NativeError catch (e) {
       // Nothing on the phone can open it: saving it is the next best thing, and the

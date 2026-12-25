@@ -385,6 +385,16 @@
             "los domingos revisa su semana y se corrige. " +
             "<span class=\"muted\">Se programan para el agente principal.</span>",
       render: function () { return secRoutines(true); } },
+    { id: "conversaciones", scope: "team", icon: "💬", label: "Conversaciones",
+      title: "Conversaciones de todos tus agentes",
+      lead: "Lo que está trabajando ahora, lo nuevo para ti y lo reciente — por Telegram, " +
+            "WhatsApp, el teléfono o aquí. Las rutinas tienen su propio lugar.",
+      render: secInbox, wire: eInbox },
+    { id: "resultados", scope: "team", icon: "🗂️", label: "Resultados de rutinas",
+      title: "Lo que producen tus rutinas",
+      lead: "Cada rutina con su historial, aparte de las conversaciones. Marca dos " +
+            "resultados para compararlos lado a lado.",
+      render: secResults, wire: eResults },
     { id: "propuestas", scope: "team", icon: "💡", label: "Lo que propone",
       title: "Lo que Olivaw propone",
       lead: "Cuando ve algo que podría hacer por ti, lo propone aquí y espera. No construye " +
@@ -4382,7 +4392,7 @@
   var DASH = { polling: false, tries: 0 };
 
   function secDash() {
-    return '<div id="dashAlert"></div><div id="dashRoutines"></div><div id="dashPlan"></div><div id="dashSummary"></div>' +
+    return '<div id="dashAlert"></div><div id="dashRoutines"></div><div id="dashInbox"></div><div id="dashPlan"></div><div id="dashSummary"></div>' +
       '<div id="dashSession" class="card pad"><span class="muted small">Comprobando…</span></div>' +
       '<h2>Tus agentes</h2>' +
       '<div id="dashAgents"><span class="muted small">Comprobando…</span></div>' +
@@ -4563,6 +4573,7 @@
   }
 
   function loadDash() {
+    paintDashInbox();
     paintDashRoutines();
     paintPlan();
     paintSummary();
@@ -4767,10 +4778,418 @@
     api("talk/file", { id: f.id }).then(function (r) {
       if (btn) btn.disabled = false;
       if (!r || !r.ok) { toast((r && r.detail) || "No pude abrir ese archivo."); return; }
-      tkSave(r.data_b64, r.mime, r.name || f.name);
+      viewFile(r.data_b64, r.mime, r.name || f.name);
     }).catch(function () {
       if (btn) btn.disabled = false;
       toast("Se cortó la conexión al descargar.");
+    });
+  }
+
+  // ── Markdown, read like a document (agents write most of what they hand over in it) ─
+  // Escaped first, then a small set of constructs: headings, bold/italic, inline code,
+  // fenced code, lists, quotes, rules, tables and links (http/https only). Nothing the
+  // text says can become markup or script.
+  function mdInline(s) {
+    return s
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+               '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  }
+
+  function mdHtml(src) {
+    var lines = esc(String(src || "")).split(/\r?\n/), out = [], i = 0;
+    while (i < lines.length) {
+      var l = lines[i];
+      if (/^```/.test(l)) {
+        var code = []; i++;
+        while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+        i++;
+        out.push('<pre class="mdpre">' + code.join("\n") + '</pre>');
+        continue;
+      }
+      if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        var cells = function (r) {
+          return r.trim().replace(/^\||\|$/g, "").split("|").map(function (c) { return mdInline(c.trim()); });
+        };
+        var head = cells(l), rows = []; i += 2;
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+        out.push('<div class="mdtablewrap"><table class="mdtable"><tr>' +
+          head.map(function (c) { return "<th>" + c + "</th>"; }).join("") + "</tr>" +
+          rows.map(function (r) {
+            return "<tr>" + r.map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>";
+          }).join("") + "</table></div>");
+        continue;
+      }
+      var h = /^(#{1,6})\s+(.*)$/.exec(l);
+      if (h) { out.push("<h" + Math.min(6, h[1].length + 2) + ' class="mdh">' + mdInline(h[2]) +
+                        "</h" + Math.min(6, h[1].length + 2) + ">"); i++; continue; }
+      if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(l)) { out.push("<hr>"); i++; continue; }
+      if (/^\s*&gt;\s?/.test(l)) {
+        var q = [];
+        while (i < lines.length && /^\s*&gt;\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*&gt;\s?/, ""));
+        out.push("<blockquote>" + mdInline(q.join("<br>")) + "</blockquote>");
+        continue;
+      }
+      if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
+        var ordered = /^\s*\d/.test(l), items = [];
+        while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+          items.push("<li>" + mdInline(lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, "")) + "</li>");
+        }
+        out.push((ordered ? "<ol>" : "<ul>") + items.join("") + (ordered ? "</ol>" : "</ul>"));
+        continue;
+      }
+      if (!l.trim()) { i++; continue; }
+      var para = [];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*([-*+]|\d+[.)])\s|\s*&gt;)/.test(lines[i])) {
+        para.push(lines[i++]);
+      }
+      if (!para.length) { para.push(lines[i++]); }
+      out.push("<p>" + mdInline(para.join("<br>")) + "</p>");
+    }
+    return '<div class="md">' + out.join("") + "</div>";
+  }
+
+  // ── a file, read in the console ────────────────────────────────────────────────
+  // Markdown rendered, text and CSV as text and a table, audio with a player; PDF,
+  // images and HTML in the browser's own tab, which reads them well. Always a
+  // "Descargar" button: reading here is the default, never the only option.
+  function b64Bytes(b64) {
+    var bin = atob(String(b64 || "")), n = bin.length, buf = new Uint8Array(n);
+    for (var i = 0; i < n; i++) buf[i] = bin.charCodeAt(i);
+    return buf;
+  }
+
+  function closeViewer() {
+    var v = el("olvViewer");
+    if (v) {
+      Array.prototype.forEach.call(v.querySelectorAll("audio"), function (a) { a.pause(); });
+      v.remove();
+    }
+  }
+
+  function showViewer(title, html, onSave) {
+    closeViewer();
+    var v = document.createElement("div");
+    v.id = "olvViewer";
+    v.className = "olvviewer";
+    v.innerHTML = '<div class="olvviewer-card"><div class="row olvviewer-head">' +
+      '<b class="grow">' + esc(title) + '</b>' +
+      (onSave ? '<button class="btn btn-soft btn-sm" id="olvSave">Descargar</button>' : '') +
+      '<button class="btn btn-ghost btn-sm" id="olvClose">Cerrar</button></div>' +
+      '<div class="olvviewer-body">' + html + '</div></div>';
+    document.body.appendChild(v);
+    v.onclick = function (e) { if (e.target === v) closeViewer(); };
+    el("olvClose").onclick = closeViewer;
+    if (onSave && el("olvSave")) el("olvSave").onclick = onSave;
+  }
+
+  function csvRows(text) {
+    var first = text.split("\n")[0], sep = first.indexOf("\t") >= 0 ? "\t"
+      : ((first.split(";").length > first.split(",").length) ? ";" : ",");
+    var rows = [], row = [], cell = "", q = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (q) {
+        if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+        else cell += c;
+      } else if (c === '"') q = true;
+      else if (c === sep) { row.push(cell); cell = ""; }
+      else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        row.push(cell); cell = "";
+        if (row.join("")) rows.push(row);
+        row = [];
+      } else cell += c;
+    }
+    row.push(cell);
+    if (row.join("")) rows.push(row);
+    return rows;
+  }
+
+  function viewFile(b64, mime, name) {
+    var ext = (String(name || "").split(".").pop() || "").toLowerCase();
+    var save = function () { tkSave(b64, mime, name); };
+    var bytes = b64Bytes(b64);
+    var text = function () { return new TextDecoder("utf-8").decode(bytes).replace(/^\uFEFF/, ""); };
+    if (ext === "md" || ext === "markdown") {
+      showViewer(name, mdHtml(text()), save);
+    } else if (ext === "csv" || ext === "tsv") {
+      var rows = csvRows(text()).slice(0, 2000);
+      showViewer(name, '<div class="mdtablewrap"><table class="mdtable">' + rows.map(function (r, n) {
+        return "<tr>" + r.map(function (c) {
+          return (n ? "<td>" : "<th>") + esc(c) + (n ? "</td>" : "</th>");
+        }).join("") + "</tr>";
+      }).join("") + "</table></div>", save);
+    } else if (/^(txt|log|json|yaml|yml|xml|ini|toml|py|js|ts|sh|sql|css|srt|vtt)$/.test(ext)) {
+      var t = text();
+      if (ext === "json") { try { t = JSON.stringify(JSON.parse(t), null, 2); } catch (e) { /* as is */ } }
+      showViewer(name, '<pre class="mdpre">' + esc(t.slice(0, 600000)) + '</pre>', save);
+    } else if (/^(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/.test(ext)) {
+      var aurl = URL.createObjectURL(new Blob([bytes], { type: mime || "audio/mpeg" }));
+      showViewer(name, '<audio controls autoplay style="width:100%" src="' + aurl + '"></audio>', save);
+    } else if (/^(pdf|png|jpe?g|gif|webp|svg|html?|mp4|webm)$/.test(ext)) {
+      var url = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
+      var w = null;
+      try { w = window.open(url, "_blank"); } catch (e) { w = null; }
+      if (!w) save();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
+    } else {
+      save();
+    }
+  }
+
+  // ── what is going on: conversations in motion, routine results (activity.py) ────
+  var ACT = { seen: null };
+
+  function actSeen() {
+    if (ACT.seen) return ACT.seen;
+    try { ACT.seen = JSON.parse(localStorage.getItem("olivaw.inbox.seen") || "{}"); }
+    catch (e) { ACT.seen = {}; }
+    return ACT.seen;
+  }
+
+  function actMarkSeen(sid, at) {
+    var s = actSeen();
+    s[sid] = at;
+    try { localStorage.setItem("olivaw.inbox.seen", JSON.stringify(s)); } catch (e) { /* private */ }
+  }
+
+  function actSection(c) {
+    if (c.working) return "working";
+    if (c.last_role === "assistant" && c.last_at > (actSeen()[c.session_id] || 0) + 1) return "new";
+    return "seen";
+  }
+
+  function actAgo(t) {
+    var d = Date.now() / 1000 - t;
+    if (d < 60) return "ahora";
+    if (d < 3600) return Math.floor(d / 60) + " min";
+    if (d < 86400) return Math.floor(d / 3600) + " h";
+    if (d < 7 * 86400) return Math.floor(d / 86400) + " d";
+    var x = new Date(t * 1000);
+    return x.getDate() + "/" + (x.getMonth() + 1);
+  }
+
+  function actStamp(t) {
+    return new Date(t * 1000).toLocaleString("es-MX", { day: "2-digit", month: "short",
+      year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function actRow(c) {
+    var sec = actSection(c);
+    return '<div class="actrow" data-ag="' + esc(c.agent) + '" data-sid="' + esc(c.session_id) +
+      '" data-at="' + c.last_at + '" data-title="' + esc(c.title) + '">' +
+      '<div class="grow"><div class="' + (sec === "new" ? "acthot" : "") + '"><b>' + esc(c.title) +
+      '</b></div><div class="muted small">' + esc(c.agent_name) + ' · ' + esc(c.channel_name) +
+      (c.who ? ' · ' + esc(c.who) : '') + '</div>' +
+      '<div class="small actprev">' + (sec === "working" ? '<span class="spinner"></span> Trabajando…'
+        : esc(c.preview || "")) + '</div></div>' +
+      '<div class="small muted" style="text-align:right">' + actAgo(c.last_at) +
+      (sec === "new" ? '<div><span class="actdot"></span></div>' : '') + '</div></div>';
+  }
+
+  function actList(rows, max) {
+    var g = { working: [], "new": [], seen: [] };
+    rows.forEach(function (c) { g[actSection(c)].push(c); });
+    var names = { working: "Trabajando ahora", "new": "Nuevas para ti", seen: "Recientes" };
+    var out = "", n = 0;
+    ["working", "new", "seen"].forEach(function (k) {
+      var list = g[k].slice(0, max ? Math.max(0, max - n) : undefined);
+      if (!list.length) return;
+      n += list.length;
+      out += '<div class="small muted actgroup">' + names[k] + ' (' + g[k].length + ')</div>' +
+        list.map(actRow).join("");
+    });
+    return out || '<span class="muted small">No hay conversaciones en las últimas dos semanas.</span>';
+  }
+
+  function actOpen(row) {
+    var ag = row.getAttribute("data-ag"), sid = row.getAttribute("data-sid");
+    actMarkSeen(sid, parseFloat(row.getAttribute("data-at")) || 0);
+    var hot = row.querySelector(".acthot"); if (hot) hot.className = "";
+    var dot = row.querySelector(".actdot"); if (dot) dot.remove();
+    showViewer(row.getAttribute("data-title"), '<span class="muted small">Cargando…</span>');
+    api("talk/history", { profile: ag, session_id: sid, limit: 80 }).then(function (r) {
+      var body = document.querySelector("#olvViewer .olvviewer-body");
+      if (!body) return;
+      if (!r || !r.ok) { body.innerHTML = esc((r && r.detail) || "No pude leer esa conversación."); return; }
+      body.innerHTML = (r.messages || []).map(function (m) {
+        var mine = m.role === "user", said = m.content || m.text || "";
+        if (!said && !(m.files || []).length) return "";
+        return '<div class="bub ' + (mine ? "me" : "them") + '">' +
+          (m.role === "peer" && m.from ? '<div class="small muted">' + esc(m.from) + '</div>' : '') +
+          (mine ? esc(said) : mdHtml(said)) +
+          ((m.files || []).length ? '<div class="small muted">📎 ' + m.files.map(function (f) {
+            return esc(f.name || "archivo"); }).join(", ") + '</div>' : '') + '</div>';
+      }).join("") || '<span class="muted small">Sin mensajes.</span>';
+      body.scrollTop = body.scrollHeight;
+    });
+  }
+
+  function actWireRows(box) {
+    Array.prototype.forEach.call(box.querySelectorAll(".actrow"), function (r) {
+      r.onclick = function () { actOpen(r); };
+    });
+  }
+
+  function secInbox() {
+    return '<div id="actInbox" class="card pad"><span class="muted small">Revisando…</span></div>';
+  }
+
+  function eInbox() {
+    var paint = function () {
+      api("activity/inbox", { limit: 40 }).then(function (r) {
+        var box = el("actInbox");
+        if (!box) return;
+        box.innerHTML = r && r.ok ? actList(r.conversations || []) :
+          esc((r && r.detail) || "No pude leerlas.");
+        actWireRows(box);
+        setTimeout(function () { if (el("actInbox")) paint(); }, 15000);
+      });
+    };
+    paint();
+  }
+
+  function paintDashInbox() {
+    api("activity/inbox", { limit: 40 }).then(function (r) {
+      var box = el("dashInbox");
+      if (!box || !r || !r.ok) return;
+      var rows = r.conversations || [];
+      if (!rows.length) { box.innerHTML = ""; return; }
+      box.innerHTML = '<div class="card pad" style="margin-bottom:12px"><div class="row">' +
+        '<b class="grow">Conversaciones</b><button class="btn btn-ghost btn-sm" id="dashInboxAll">' +
+        'Ver todas</button></div>' + actList(rows, 6) + '</div>';
+      actWireRows(box);
+      el("dashInboxAll").onclick = function () { goSec("conversaciones"); };
+    }).catch(function () {});
+  }
+
+  var RES = { all: [], filter: "", cur: null, runs: [], picked: [] };
+
+  function secResults() {
+    return '<div class="resgrid"><div id="resList" class="card pad"><span class="muted small">' +
+      'Revisando…</span></div><div id="resRuns" class="card pad"><span class="muted small">' +
+      'Elige una rutina para ver sus resultados.</span></div></div>';
+  }
+
+  function eResults() {
+    api("activity/routines", {}).then(function (r) {
+      RES.all = (r && r.routines) || [];
+      paintResList();
+    });
+  }
+
+  function paintResList() {
+    var box = el("resList");
+    if (!box) return;
+    var agents = [];
+    RES.all.forEach(function (x) { if (agents.indexOf(x.agent_name) < 0) agents.push(x.agent_name); });
+    var shown = RES.all.filter(function (x) { return !RES.filter || x.agent_name === RES.filter; });
+    box.innerHTML = (agents.length > 1 ? '<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
+      ['<button class="btn btn-sm ' + (RES.filter ? "btn-ghost" : "btn-soft") + '" data-resf="">Todos</button>']
+        .concat(agents.map(function (a) {
+          return '<button class="btn btn-sm ' + (RES.filter === a ? "btn-soft" : "btn-ghost") +
+            '" data-resf="' + esc(a) + '">' + esc(a) + '</button>';
+        })).join("") + '</div>' : '') +
+      (shown.length ? shown.map(function (x, n) {
+        return '<div class="actrow' + (RES.cur === x ? " actsel" : "") + '" data-resi="' +
+          RES.all.indexOf(x) + '"><div class="grow"><b>' + esc(x.name) + '</b>' +
+          '<div class="muted small">' + esc(x.agent_name) + ' · ' + x.runs + ' resultados · ' +
+          actAgo(x.last_at) + '</div><div class="small actprev">' +
+          (x.last_failed ? '⚠️ La última vez falló' : x.last_silent ? 'La última vez no tuvo nada que decir'
+            : esc(x.excerpt || "")) + '</div></div></div>';
+      }).join("") : '<span class="muted small">Tus rutinas todavía no han producido nada.</span>');
+    Array.prototype.forEach.call(box.querySelectorAll("[data-resf]"), function (b) {
+      b.onclick = function () { RES.filter = b.getAttribute("data-resf"); paintResList(); };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-resi]"), function (b) {
+      b.onclick = function () {
+        RES.cur = RES.all[+b.getAttribute("data-resi")];
+        RES.runs = []; RES.picked = [];
+        paintResList();
+        loadResRuns();
+      };
+    });
+  }
+
+  function loadResRuns(more) {
+    var x = RES.cur;
+    if (!x) return;
+    var body = { profile: x.profile, job: x.job, limit: 30 };
+    if (more && RES.runs.length) body.before = RES.runs[RES.runs.length - 1].file;
+    api("activity/runs", body).then(function (r) {
+      if (!r || !r.ok) { el("resRuns").innerHTML = esc((r && r.detail) || "No pude leerlos."); return; }
+      RES.runs = RES.runs.concat(r.runs || []);
+      RES.more = !!r.more;
+      paintResRuns();
+    });
+  }
+
+  function paintResRuns() {
+    var box = el("resRuns"), x = RES.cur;
+    if (!box || !x) return;
+    box.innerHTML = '<div class="row"><b class="grow">' + esc(x.name) + '</b>' +
+      '<button class="btn btn-primary btn-sm" id="resCompare"' + (RES.picked.length === 2 ? "" : " disabled") +
+      '>Comparar las dos marcadas</button></div>' +
+      '<div class="muted small" style="margin:4px 0 8px">' + (x.schedule ? 'Horario: ' + esc(x.schedule) + ' · ' : '') +
+      'Marca dos resultados para verlos lado a lado.</div>' +
+      RES.runs.map(function (r) {
+        var on = RES.picked.indexOf(r.file) >= 0;
+        return '<div class="actrow"><input type="checkbox" class="respick" data-f="' + esc(r.file) + '"' +
+          (on ? " checked" : "") + ' style="margin:4px 10px 0 0"><div class="grow resopen" data-f="' +
+          esc(r.file) + '"><b>' + actStamp(r.at) + '</b><div class="small actprev">' +
+          (r.failed ? '⚠️ Falló' : r.silent ? '<span class="muted">No tuvo nada que decir</span>' : esc(r.excerpt || "")) +
+          '</div></div></div>';
+      }).join("") +
+      (RES.more ? '<button class="btn btn-ghost btn-sm" id="resMore">Ver anteriores</button>' : '');
+    Array.prototype.forEach.call(box.querySelectorAll(".respick"), function (c) {
+      c.onchange = function () {
+        var f = c.getAttribute("data-f"), i = RES.picked.indexOf(f);
+        if (c.checked && i < 0) { RES.picked.push(f); if (RES.picked.length > 2) RES.picked.shift(); }
+        if (!c.checked && i >= 0) RES.picked.splice(i, 1);
+        paintResRuns();
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll(".resopen"), function (d) {
+      d.onclick = function () { resShow([d.getAttribute("data-f")]); };
+    });
+    if (el("resMore")) el("resMore").onclick = function () { loadResRuns(true); };
+    el("resCompare").onclick = function () { resShow(RES.picked.slice().sort()); };
+  }
+
+  function resShow(files) {
+    var x = RES.cur;
+    showViewer(x.name, '<span class="muted small">Cargando…</span>');
+    Promise.all(files.map(function (f) {
+      return api("activity/run", { profile: x.profile, job: x.job, file: f });
+    })).then(function (rs) {
+      var body = document.querySelector("#olvViewer .olvviewer-body");
+      if (!body) return;
+      var col = function (r) {
+        if (!r || !r.ok) return '<div>' + esc((r && r.detail) || "No pude leerlo.") + '</div>';
+        return '<div class="rescol"><div class="small muted"><b>' + actStamp(r.at) + '</b>' +
+          (r.failed ? ' · ⚠️ falló' : '') + '</div>' +
+          (r.silent ? '<p class="muted">Esta vez no tuvo nada que decir.</p>' : mdHtml(r.markdown)) + '</div>';
+      };
+      body.innerHTML = '<div class="' + (rs.length > 1 ? "rescompare" : "") + '">' + rs.map(col).join("") + '</div>';
+      var save = el("olvSave");
+      if (!save) {
+        var head = document.querySelector("#olvViewer .olvviewer-head");
+        var b = document.createElement("button");
+        b.className = "btn btn-soft btn-sm"; b.textContent = "Descargar";
+        head.insertBefore(b, el("olvClose"));
+        b.onclick = function () {
+          rs.forEach(function (r) {
+            if (!r || !r.ok) return;
+            var name = (x.name + " " + r.file).replace(/[\\/:*?"<>|]/g, "-");
+            var bytes = new TextEncoder().encode(r.markdown || "");
+            var s = ""; for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            tkSave(btoa(s), "text/markdown", name);
+          });
+        };
+      }
     });
   }
 
