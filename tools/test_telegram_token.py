@@ -157,11 +157,17 @@ def test_tls_is_not_the_token():
         check("a good chain probes clean", True)
         # Real hosts, because this is exactly the class of failure being classified and a
         # mock would only prove the mock. Skipped when the machine has no network.
+        # badssl.com is a real third-party host and sometimes slow: one retry on a timeout,
+        # and the detail printed is the very answer that was checked (it used to probe a
+        # second time just to print, and show a "tls" next to a failed check).
+        def probe(host):
+            got = T.tls_probe(host)
+            return T.tls_probe(host) if got["state"] == "timeout" else got
+        bad = probe("self-signed.badssl.com")
         check("a self-signed chain is reported as a certificate problem",
-              T.tls_probe("self-signed.badssl.com")["state"] == "tls",
-              T.tls_probe("self-signed.badssl.com"))
-        check("an expired certificate too",
-              T.tls_probe("expired.badssl.com")["state"] == "tls")
+              bad["state"] == "tls", bad)
+        old = probe("expired.badssl.com")
+        check("an expired certificate too", old["state"] == "tls", old)
         check("a name that does not resolve is a DNS problem, not a certificate one",
               T.tls_probe("nope.invalid.telegram.example")["state"] == "dns")
     else:

@@ -471,6 +471,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   late final Link _link = Link(widget.pairing);
   // What the agents asked permission for (approvals.dart): the badge, and a
   // notification when something new arrives while the app is in the background.
+  // Conversations in motion (activity.dart): the tab's badge and the "Pendientes" on
+  // the agents list, from one small request every few seconds.
+  late final InboxWatcher _inbox = InboxWatcher(_link);
   late final ApprovalWatcher _approvals = ApprovalWatcher(_link, onCount: (n) {
     if (mounted && n != _waiting) setState(() => _waiting = n);
   });
@@ -492,12 +495,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _showLast();
     _refresh();
     _approvals.start();
+    _inbox.start();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _approvals.inFront = state == AppLifecycleState.resumed;
-    if (state == AppLifecycleState.resumed) _approvals.check();
+    if (state == AppLifecycleState.resumed) {
+      _approvals.check();
+      _inbox.refresh();
+    }
   }
 
   /// Whatever was on this screen last time, drawn before anybody is asked anything.
@@ -514,6 +521,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _approvals.stop();
+    _inbox.stop();
     _link.dispose();
     super.dispose();
   }
@@ -622,7 +630,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           NavigationDestination(
               icon: const Icon(Icons.people_outline), label: tr('Agentes')),
           NavigationDestination(
-              icon: const Icon(Icons.forum_outlined), label: tr('Conversaciones')),
+              icon: ListenableBuilder(
+                listenable: _inbox,
+                builder: (_, __) => Badge(
+                  isLabelVisible: _inbox.pending > 0,
+                  label: Text('${_inbox.pending}'),
+                  child: const Icon(Icons.forum_outlined),
+                ),
+              ),
+              label: tr('Conversaciones')),
           NavigationDestination(
               icon: const Icon(Icons.event_repeat_outlined), label: tr('Rutinas')),
           NavigationDestination(
@@ -632,7 +648,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
       body: _tab == 1
-          ? ConversationsTab(link: _link, onOpen: (slug, sid) => _openAt(context, slug, sid))
+          ? ConversationsTab(
+              link: _link,
+              watcher: _inbox,
+              onOpen: (slug, sid) => _openAt(context, slug, sid))
           : _tab == 2
           ? RoutinesPanel(link: _link)
           : _tab == 3
@@ -669,10 +688,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     'Tarda un poco la primera vez. Sigue en ello.',
                   ])
                 : ListView.separated(
-                    itemCount: _agents.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    // Row 0 is "Pendientes" (activity.dart): what is working and what
+                    // has an answer waiting, on the first screen, without a tab.
+                    itemCount: _agents.length + 1,
+                    separatorBuilder: (_, i) =>
+                        i == 0 ? const SizedBox.shrink() : const Divider(height: 1),
                     itemBuilder: (c, i) {
-                      final a = _agents[i];
+                      if (i == 0) {
+                        return PendingStrip(
+                          watcher: _inbox,
+                          onOpen: (slug, sid) => _openAt(c, slug, sid),
+                          onAll: () => setState(() => _tab = 1),
+                        );
+                      }
+                      final a = _agents[i - 1];
                       return ListTile(
                         leading: Face(agent: a, link: _link),
                         title: Text(a.name,

@@ -76,9 +76,131 @@ Future<void> markSeen(String sid, double at) async {
 
 // ── conversations ────────────────────────────────────────────────────────────────
 
-class ConversationsTab extends StatefulWidget {
-  const ConversationsTab({super.key, required this.link, required this.onOpen});
+const int inboxPage = 15;
+const Duration inboxWait = Duration(seconds: 15);
+
+/// Words for a failed inbox read. A computer that has not updated yet does not know the
+/// request at all - say THAT, rather than an error the owner cannot act on.
+String inboxError(Object e) {
+  final s = e.toString().toLowerCase();
+  if (s.contains('ruta desconocida') || s.contains('no permit') || s.contains('404')) {
+    return tr('Tu computadora todavía no tiene esta función: se actualiza sola en cuanto tus agentes terminan lo que están haciendo.');
+  }
+  return humanError(e);
+}
+
+/// The first page of conversations, kept fresh for the whole main screen: the badge on
+/// the tab, the "Pendientes" on the agents list and the Conversaciones tab all read it,
+/// so one small request every [inboxEvery] serves all three.
+class InboxWatcher extends ChangeNotifier {
+  InboxWatcher(this.link);
   final Link link;
+  List<Map<String, dynamic>> rows = [];
+  Map<String, double> seen = {};
+  bool loaded = false, more = false;
+  double? next;
+  String error = '';
+  Timer? _timer;
+  bool _busy = false;
+
+  /// Working + answered-but-not-opened: what the badge counts.
+  int get pending => rows.where((c) => sectionOf(c, seen) != 'seen').length;
+  List<Map<String, dynamic>> get pendingRows =>
+      rows.where((c) => sectionOf(c, seen) != 'seen').toList();
+
+  void start() {
+    refresh();
+    _timer ??= Timer.periodic(inboxEvery, (_) => refresh());
+  }
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  Future<void> refresh() async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      final res = await link.reach('POST', '/api/activity/inbox',
+          body: {'limit': inboxPage}, wait: inboxWait);
+      seen = await loadSeen();
+      if (res['ok'] == true) {
+        rows = ((res['conversations'] as List?) ?? [])
+            .map((e) => (e as Map).cast<String, dynamic>())
+            .toList();
+        more = res['more'] == true;
+        next = (res['next'] as num?)?.toDouble();
+        error = '';
+      } else {
+        error = inboxError((res['detail'] ?? '').toString());
+      }
+    } catch (e) {
+      error = inboxError(e);
+    } finally {
+      loaded = true;
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> reseen() async {
+    seen = await loadSeen();
+    notifyListeners();
+  }
+}
+
+/// "Pendientes" at the top of the agents list: what is working and what has an answer
+/// waiting, without opening a tab.
+class PendingStrip extends StatelessWidget {
+  const PendingStrip({super.key, required this.watcher, required this.onOpen, required this.onAll});
+  final InboxWatcher watcher;
+  final void Function(String slug, String sid) onOpen;
+  final VoidCallback onAll;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: watcher,
+      builder: (context, _) {
+        final rows = watcher.pendingRows;
+        if (rows.isEmpty) return const SizedBox.shrink();
+        return Card(
+          margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+              child: Row(children: [
+                Expanded(
+                    child: Text('${tr('Pendientes')} (${rows.length})',
+                        style: Theme.of(context).textTheme.titleSmall)),
+                TextButton(onPressed: onAll, child: Text(tr('Ver todas'))),
+              ]),
+            ),
+            for (final c in rows.take(3))
+              _ConversationRow(
+                c: c,
+                section: sectionOf(c, watcher.seen),
+                onTap: () async {
+                  await markSeen((c['session_id'] ?? '').toString(),
+                      (c['last_at'] as num?)?.toDouble() ?? 0);
+                  onOpen((c['agent'] ?? '').toString(), (c['session_id'] ?? '').toString());
+                  watcher.reseen();
+                },
+              ),
+          ]),
+        );
+      },
+    );
+  }
+}
+
+class ConversationsTab extends StatefulWidget {
+  const ConversationsTab({super.key, required this.link, required this.onOpen, this.watcher});
+  final Link link;
+
+  /// The main screen's watcher: its first page is drawn at once, before anything is asked.
+  final InboxWatcher? watcher;
 
   /// Open agent [slug]'s chat at conversation [sid].
   final void Function(String slug, String sid) onOpen;
@@ -89,48 +211,78 @@ class ConversationsTab extends StatefulWidget {
 
 class _ConversationsTabState extends State<ConversationsTab> {
   List<Map<String, dynamic>> _rows = [];
+  final List<Map<String, dynamic>> _older = [];   // pages after the first
   Map<String, double> _seen = {};
-  bool _loading = true;
+  bool _loading = true, _more = false, _paging = false;
+  double? _next;
   String _error = '';
   Timer? _timer;
+  late final InboxWatcher _w = widget.watcher ?? InboxWatcher(widget.link);
+  final ScrollController _scroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
-    _load();
-    _timer = Timer.periodic(inboxEvery, (_) => _load(quiet: true));
+    _w.addListener(_fromWatcher);
+    if (_w.loaded) _fromWatcher();
+    if (widget.watcher == null) {
+      _w.start();
+    } else {
+      _w.refresh();
+    }
+    _scroll.addListener(() {
+      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 400) _page();
+    });
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _w.removeListener(_fromWatcher);
+    if (widget.watcher == null) _w.stop();
+    _scroll.dispose();
     super.dispose();
   }
 
+  void _fromWatcher() {
+    if (!mounted) return;
+    setState(() {
+      _rows = _w.rows;
+      _seen = _w.seen;
+      _loading = false;
+      _error = _w.rows.isEmpty ? _w.error : '';
+      if (_older.isEmpty) {
+        _more = _w.more;
+        _next = _w.next;
+      }
+    });
+  }
+
   Future<void> _load({bool quiet = false}) async {
+    _older.clear();
+    await _w.refresh();
+  }
+
+  /// The next page, older than the last one shown - fetched as the list nears its end.
+  Future<void> _page() async {
+    if (_paging || !_more || _next == null) return;
+    setState(() => _paging = true);
     try {
-      final res = await widget.link.reach('POST', '/api/activity/inbox', body: {'limit': 40});
-      final seen = await loadSeen();
+      final res = await widget.link.reach('POST', '/api/activity/inbox',
+          body: {'limit': inboxPage, 'before': _next}, wait: inboxWait);
       if (!mounted) return;
-      if (res['ok'] != true) {
-        if (!quiet) setState(() => _error = tr((res['detail'] ?? 'No se pudo').toString()));
-        return;
-      }
+      final have = {for (final r in [..._rows, ..._older]) r['session_id']};
       setState(() {
-        _rows = ((res['conversations'] as List?) ?? [])
+        _older.addAll(((res['conversations'] as List?) ?? [])
             .map((e) => (e as Map).cast<String, dynamic>())
-            .toList();
-        _seen = seen;
-        _loading = false;
-        _error = '';
+            .where((r) => !have.contains(r['session_id'])));
+        _more = res['more'] == true;
+        _next = (res['next'] as num?)?.toDouble();
       });
-    } catch (e) {
-      if (mounted && !quiet) {
-        setState(() {
-          _loading = false;
-          _error = humanError(e);
-        });
-      }
+    } catch (_) {
+      // a page that did not come is tried again on the next scroll
+    } finally {
+      if (mounted) setState(() => _paging = false);
     }
   }
 
@@ -138,8 +290,7 @@ class _ConversationsTabState extends State<ConversationsTab> {
     final sid = (c['session_id'] ?? '').toString();
     await markSeen(sid, (c['last_at'] as num?)?.toDouble() ?? 0);
     widget.onOpen((c['agent'] ?? '').toString(), sid);
-    final seen = await loadSeen();
-    if (mounted) setState(() => _seen = seen);
+    await _w.reseen();
   }
 
   @override
@@ -150,7 +301,7 @@ class _ConversationsTabState extends State<ConversationsTab> {
     }
     final groups = {'working': <Map<String, dynamic>>[], 'new': <Map<String, dynamic>>[],
                     'seen': <Map<String, dynamic>>[]};
-    for (final c in _rows) {
+    for (final c in [..._rows, ..._older]) {
       groups[sectionOf(c, _seen)]!.add(c);
     }
     final titles = {'working': tr('Trabajando ahora'), 'new': tr('Nuevas para ti'),
@@ -165,7 +316,7 @@ class _ConversationsTabState extends State<ConversationsTab> {
                     textAlign: TextAlign.center),
               )
             ])
-          : ListView(children: [
+          : ListView(controller: _scroll, physics: const AlwaysScrollableScrollPhysics(), children: [
               for (final k in ['working', 'new', 'seen'])
                 if (groups[k]!.isNotEmpty) ...[
                   Padding(
@@ -175,6 +326,11 @@ class _ConversationsTabState extends State<ConversationsTab> {
                   ),
                   for (final c in groups[k]!) _ConversationRow(c: c, section: k, onTap: () => _tap(c)),
                 ],
+              if (_paging)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                ),
             ]),
     );
   }

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:olivaw/activity.dart';
+import 'package:olivaw/link.dart';
 import 'package:olivaw/viewers.dart';
 
 void main() {
@@ -54,6 +55,24 @@ void main() {
     expect(sectionOf({'session_id': 'c', 'last_role': 'user', 'last_at': now}, {}), 'seen');
   });
 
+  test('the badge counts working ones and answers not opened yet', () {
+    final now = DateTime.now().millisecondsSinceEpoch / 1000;
+    final w = InboxWatcher(_NoLink());
+    w.rows = [
+      {'session_id': 'a', 'working': true},
+      {'session_id': 'b', 'last_role': 'assistant', 'last_at': now},
+      {'session_id': 'c', 'last_role': 'assistant', 'last_at': now},
+      {'session_id': 'd', 'last_role': 'user', 'last_at': now},
+    ];
+    w.seen = {'c': now};
+    expect(w.pending, 2);
+    expect(w.pendingRows.map((r) => r['session_id']), ['a', 'b']);
+  });
+
+  test('a computer that has not updated is said in words', () {
+    expect(inboxError('ruta desconocida'), contains('actualiza'));
+  });
+
   test('clock reads like a player', () {
     expect(clock(0), '0:00');
     expect(clock(65000), '1:05');
@@ -68,4 +87,9 @@ void main() {
     expect(find.textContaining('Informe'), findsWidgets);
     expect(find.textContaining('# Informe'), findsNothing);   // rendered, not source
   });
+}
+
+class _NoLink implements Link {
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

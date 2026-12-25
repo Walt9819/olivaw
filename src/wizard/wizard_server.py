@@ -1160,7 +1160,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == "activity/inbox":
             from . import activity  # noqa: PLC0415
             return activity.inbox(intercom.roster(INSTALL_DIR), talk.profile_home,
-                                  limit=int(body.get("limit") or 40))
+                                  limit=int(body.get("limit") or 15),
+                                  before=body.get("before"))
         if route == "activity/routines":
             from . import activity  # noqa: PLC0415
             return activity.routines(intercom.roster(INSTALL_DIR), talk.profile_home)

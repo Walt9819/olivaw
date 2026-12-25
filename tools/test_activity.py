@@ -127,6 +127,29 @@ def main():
         ok(by["peer"]["channel_name"] == "Entre agentes" and by["peer"]["who"] == "Heraldo",
            "another agent writing in is named, not its envelope")
 
+        # Pages: small, newest first, the working one leading page 1, no repeats.
+        activity._peer = lambda t: None
+        p1 = activity.inbox(roster, homes.get, now=now, limit=2)
+        ok(len(p1["conversations"]) <= 3 and p1["conversations"][0]["session_id"] == "ph1",
+           "page 1 is small and the working one leads it: %r"
+           % [c["session_id"] for c in p1["conversations"]])
+        ok(p1["more"] and p1["next"], "and it says there is more, with a cursor")
+        p2 = activity.inbox(roster, homes.get, now=now, limit=2, before=p1["next"])
+        a = {c["session_id"] for c in p1["conversations"]}
+        b = {c["session_id"] for c in p2["conversations"]}
+        ok(b and not (a & b), "page 2 continues without repeating: %r / %r" % (a, b))
+        ok(all(c["last_at"] < p1["next"] for c in p2["conversations"]), "all older than the cursor")
+        seen = set()
+        cur = None
+        for _ in range(10):
+            pg = activity.inbox(roster, homes.get, now=now, limit=1, before=cur)
+            seen |= {c["session_id"] for c in pg["conversations"] if not (cur and c["working"])}
+            if not pg["more"]:
+                break
+            cur = pg["next"]
+        ok({"tg1", "ph1", "old", "peer"} <= seen, "paging one at a time reaches every one: %r" % seen)
+        activity._peer = orig
+
         out = os.path.join(homes["default"], "cron", "output")
         os.makedirs(os.path.join(out, "aa11bb22cc33"))
         os.makedirs(os.path.join(out, "dd44ee55ff66"))

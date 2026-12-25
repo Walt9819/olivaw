@@ -65,7 +65,7 @@ def _peer(text):
 
 # ── conversations ────────────────────────────────────────────────────────────────
 
-def _agent_inbox(agent, home, now, days, limit):
+def _agent_inbox(agent, home, now, days, limit, before=None):
     path = os.path.join(home, "state.db")
     if not os.path.isfile(path):
         return []
@@ -81,9 +81,10 @@ def _agent_inbox(agent, home, now, days, limit):
             "from sessions s join messages m on m.id = (select id from messages "
             "where session_id = s.id order by timestamp desc, id desc limit 1) "
             "where s.source not in (%s) %s and (s.started_at > ? or s.ended_at is null) "
-            "order by m.timestamp desc limit ?"
+            "and m.timestamp < ? order by m.timestamp desc limit ?"
             % (who, ",".join("?" * len(NOT_CONVERSATIONS)), arch),
-            NOT_CONVERSATIONS + (now - days * 86400, limit)).fetchall()
+            NOT_CONVERSATIONS + (now - days * 86400,
+                                 before if before else now + 86400, limit)).fetchall()
         for r in rows:
             last_at = float(r["last_at"] or r["started_at"] or 0)
             working = (r["ended_at"] is None and now - last_at < WORKING_S and
@@ -122,18 +123,35 @@ def _agent_inbox(agent, home, now, days, limit):
     return out
 
 
-def inbox(roster, home_of, now=None, days=INBOX_DAYS, limit=40):
-    """Recent conversations of every agent, newest activity first; WORKING ones first of
-    all. `home_of(profile)` gives an agent's Hermes home."""
+def inbox(roster, home_of, now=None, days=INBOX_DAYS, limit=15, before=None):
+    """One page of recent conversations of every agent, newest activity first.
+
+    The first page (no `before`) puts WORKING ones first, so the phone can show them and
+    count them for its badge from one small request. Later pages are plain newest-first,
+    older than `before` (the `next` cursor of the page before): an agent with hundreds of
+    conversations is never read whole just to draw a screen. `home_of(profile)` gives an
+    agent's Hermes home."""
     now = time.time() if now is None else now
+    limit = max(1, min(int(limit or 15), 60))
+    try:
+        before = float(before) if before else None
+    except (TypeError, ValueError):
+        before = None
     rows = []
     for a in roster or []:
         rows.extend(_agent_inbox(a, home_of(a.get("profile") or a.get("slug")), now, days,
-                                 limit))
-    rows.sort(key=lambda r: (not r["working"], -r["last_at"]))
-    rows = rows[:limit]
-    return {"ok": True, "working": sum(1 for r in rows if r["working"]),
-            "conversations": rows, "now": now}
+                                 limit + 1, before))
+    rows.sort(key=lambda r: -r["last_at"])
+    more = len(rows) > limit
+    page = rows[:limit]
+    if before is None:
+        # Working ones may be older than the newest `limit`: they still lead the first page.
+        working = [r for r in rows if r["working"] and r not in page]
+        page = [r for r in working + page if r["working"]] + \
+            [r for r in page if not r["working"]]
+    nxt = min((r["last_at"] for r in rows[:limit]), default=None) if more else None
+    return {"ok": True, "working": sum(1 for r in page if r["working"]),
+            "conversations": page, "more": more, "next": nxt, "now": now}
 
 
 # ── routine results ──────────────────────────────────────────────────────────────
