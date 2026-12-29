@@ -52,7 +52,7 @@ if __package__ in (None, ""):
                         portable, rescue, routine_help, selfcare, session_health,
                         starters, talk,
                         talk_access, talk_turns,
-                        telegram_health,
+                        telegram_health, tg_groups,
                         console_one, usage, vault,
                         telegram_setup, usecases)
     from wizard import workspace as wsdir   # aliased: `workspace` is a local
@@ -69,7 +69,7 @@ else:
                    proposals, providers, relay_client, remote, renaming, rescue,
                    portable, routine_help, starters,
                    selfcare, session_health, talk, talk_access, talk_turns,
-                   telegram_health, telegram_setup,
+                   telegram_health, telegram_setup, tg_groups,
                    console_one, usage, vault,
                    usecases)
     from . import workspace as wsdir        # aliased: see above
@@ -1444,6 +1444,20 @@ class Handler(BaseHTTPRequestHandler):
         if route == "limits/cancel":
             return olivaw_plugin.cancel(body.get("session_key") or "",
                                         _target_profile(body))
+        if route == "tggroups/get":
+            return tg_groups.status(_target_profile(body))
+        if route == "tggroups/set":
+            prof = _target_profile(body)
+            if "enabled" in body:
+                return tg_groups.set_enabled(bool(body.get("enabled")), prof)
+            if body.get("user"):
+                return tg_groups.set_user(body.get("user"), body.get("mode"), prof)
+            if body.get("forget"):
+                return tg_groups.forget_group(body.get("chat"), prof)
+            return tg_groups.set_group(body.get("chat"),
+                                       approved=body.get("approved"),
+                                       mode=body.get("mode"), title=body.get("title"),
+                                       profile=prof)
         if route == "grouping/get":
             return {"ok": True, **olivaw_plugin.status(_target_profile(body))}
         if route == "grouping/set":

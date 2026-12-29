@@ -325,6 +325,12 @@
             "instrucciones. Cada línea tiene su propia sesión y su propia lista de quién " +
             "puede escribirle.",
       render: secNumbers, wire: eNumbers },
+    { id: "grupos", scope: "agent", icon: "👥", label: "Grupos de Telegram",
+      blurb: "Lee el grupo, contesta si lo etiquetan",
+      title: "Este agente en grupos de Telegram",
+      lead: "Agrégalo a un grupo y <b>lee todo lo que se dice</b>, pero solo contesta " +
+            "cuando alguien lo <b>etiqueta</b> (@) o le responde.",
+      render: secTgGroups, wire: eTgGroups },
     { id: "hablar", scope: "agent", icon: "🖥️", label: "Háblale desde aquí",
       blurb: "Sin pasar por Telegram",
       title: "Háblale desde esta pantalla",
@@ -2581,6 +2587,114 @@
       else el("limBox").innerHTML = '<span class="muted small">No pude leer este ajuste.</span>';
     }).catch(function () {});
   }
+
+  // ── Telegram groups ─────────────────────────────────────────────────────────
+  // Read everything, answer when tagged. The agent's own plugin does the work and re-reads
+  // groups.json by itself (wizard/tg_groups.py); this page only edits that file.
+  var TGG_MODES = { full: "Permiso completo", chat: "Solo conversación", block: "Bloqueado" };
+
+  function secTgGroups() {
+    return '<div id="tggBox"><span class="muted small">Comprobando…</span></div>';
+  }
+
+  function tggModeSelect(attr, id, mode) {
+    return '<select class="btn-xs" ' + attr + '="' + esc(id) + '">' +
+      Object.keys(TGG_MODES).map(function (k) {
+        return '<option value="' + k + '"' + (k === mode ? " selected" : "") + '>' +
+          TGG_MODES[k] + '</option>';
+      }).join("") + '</select>';
+  }
+
+  function tggPaint(st) {
+    var box = el("tggBox");
+    if (!box) return;
+    if (!st.has_bot) {
+      box.innerHTML = '<div class="callout small">Este agente todavía no tiene un bot de ' +
+        'Telegram. Conéctalo primero y luego vuelve aquí.</div>';
+      return;
+    }
+    var on = !!st.enabled;
+    var groups = st.groups || [], users = st.users || [];
+    var gRows = groups.map(function (g) {
+      return '<li><span class="ck">' + esc(g.title) +
+        (g.approved ? '' : ' <span class="chip">' + (g.new ? 'nuevo' : 'sin aprobar') + '</span>') +
+        '</span><span class="cv">' +
+        (g.approved
+          ? tggModeSelect("data-tggmode", g.id, g.mode) +
+            ' <button class="btn btn-soft btn-xs" data-tggforget="' + esc(g.id) + '">Quitar</button>'
+          : '<button class="btn btn-primary btn-xs" data-tggapprove="' + esc(g.id) +
+            '" data-title="' + esc(g.title) + '">Aprobar</button>') +
+        '</span></li>';
+    }).join("");
+    var uRows = users.map(function (u) {
+      return '<li><span class="ck">' + esc(u.name) + '</span><span class="cv">' +
+        tggModeSelect("data-tgguser", u.id, u.mode) + '</span></li>';
+    }).join("");
+    box.innerHTML =
+      '<label class="row" style="gap:8px;align-items:center;margin:4px 0 10px">' +
+      '<input type="checkbox" id="tggOn"' + (on ? " checked" : "") + '> ' +
+      '<span>Usar este agente en grupos de Telegram</span></label>' +
+      (on && st.reads_all === false ? '<div class="callout warn small" style="margin-bottom:10px">' +
+        '<b>Telegram todavía no le deja leer el grupo.</b> Hoy solo ve los mensajes donde lo ' +
+        'etiquetan. Para que lea todo: en Telegram abre <b>@BotFather</b> → /mybots → ' +
+        (st.bot ? '<b>@' + esc(st.bot) + '</b>' : 'este bot') + ' → Bot Settings → ' +
+        '<b>Group Privacy → Turn off</b>. Después <b>sácalo y vuelve a agregarlo</b> a cada ' +
+        'grupo. (Otra forma: hazlo administrador del grupo.)</div>' : '') +
+      (on ? '<p class="small muted">Para empezar, agrégalo al grupo y <b>etiquétalo tú una ' +
+        'vez</b> (escribe @' + esc(st.bot || "el_bot") + ' hola): así queda aprobado ese ' +
+        'grupo. Los grupos donde lo agregó otra persona esperan a que los apruebes aquí.</p>' +
+        '<div class="callout small" style="margin-bottom:10px">En un grupo aprobado, <b>cualquiera ' +
+        'que lo etiquete puede pedirle lo mismo que tú</b> (archivos, navegador, tu ' +
+        'computadora). La primera vez que alguien lo haga te aviso por Telegram para que ' +
+        'decidas si lo limitas. <b>Solo conversación</b> = contesta pero no usa ninguna ' +
+        'herramienta.</div>' +
+        '<div class="small" style="margin:6px 0"><b>Grupos</b></div>' +
+        (groups.length ? '<ul class="cfacts">' + gRows + '</ul>'
+          : '<div class="small muted">Todavía no está en ningún grupo.</div>') +
+        (users.length ? '<div class="small" style="margin:12px 0 6px"><b>Personas que le ' +
+          'han pedido algo</b> <span class="muted">(aplica en todos sus grupos)</span></div>' +
+          '<ul class="cfacts">' + uRows + '</ul>' : '')
+        : '') +
+      '<span class="pill" id="tggPill" style="display:none;margin-top:8px"></span>';
+    var pill = el("tggPill");
+    function send(payload) {
+      payload.profile = targetProfile();
+      pill.style.display = "inline-flex";
+      return runTest(null, pill, function () { return api("tggroups/set", payload); },
+        "Guardando…").then(function () { loadTgGroups(); });
+    }
+    var cb = el("tggOn");
+    if (cb) cb.onchange = function () { send({ enabled: cb.checked }); };
+    Array.prototype.forEach.call(box.querySelectorAll("[data-tggapprove]"), function (b) {
+      b.onclick = function () {
+        b.disabled = true;
+        send({ chat: b.getAttribute("data-tggapprove"), approved: true,
+               title: b.getAttribute("data-title") });
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-tggforget]"), function (b) {
+      b.onclick = function () {
+        b.disabled = true;
+        send({ chat: b.getAttribute("data-tggforget"), forget: true });
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-tggmode]"), function (s) {
+      s.onchange = function () { send({ chat: s.getAttribute("data-tggmode"), mode: s.value }); };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-tgguser]"), function (s) {
+      s.onchange = function () { send({ user: s.getAttribute("data-tgguser"), mode: s.value }); };
+    });
+  }
+
+  function loadTgGroups() {
+    if (!el("tggBox")) return;
+    api("tggroups/get", { profile: targetProfile() }).then(function (st) {
+      if (st && st.ok) tggPaint(st);
+      else el("tggBox").innerHTML = '<span class="muted small">No pude leer este ajuste.</span>';
+    }).catch(function () {});
+  }
+
+  function eTgGroups() { loadTgGroups(); }
 
   function loadGrouping() {
     if (!el("grpBox")) return;

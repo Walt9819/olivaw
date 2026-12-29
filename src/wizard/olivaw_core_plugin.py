@@ -61,6 +61,27 @@ Coming back by itself after a usage limit (``auto_continue``).
 
     Pending continuations live in ``pending.json`` beside this file, so a gateway restart -
     an update, a reboot - does not lose them, and the console can list and cancel them.
+
+Telegram groups (``groups.json``).
+    Off until the owner turns it on in the console. On, the agent reads everything said in
+    the groups it is in and answers only when someone tags it (or replies to it). Hermes
+    does the reading and the tag gate itself - ``TELEGRAM_REQUIRE_MENTION``,
+    ``TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES`` and ``TELEGRAM_GROUP_ALLOWED_CHATS``,
+    all read live from the environment - and this file sets those three in the gateway's
+    own process from ``groups.json``, so turning it on or approving a group needs no
+    restart.
+
+    Hermes authorises a whole approved group: anyone in it who tags the agent can ask it
+    anything it can do. That is the owner's chosen default. On top of it:
+
+      * a group is approved the first time the OWNER tags the agent there; a group someone
+        else added it to stays closed until the owner approves it in the console;
+      * the first time anyone other than the owner gives the agent an order in a group,
+        the owner gets a private message saying who, where and what, with buttons to leave
+        it as is, limit that person or that whole group to conversation only, or block;
+      * "conversation only" is enforced here, not asked for: every tool call made on that
+        person's turn is refused (``pre_tool_call``), and the agent is told why;
+      * blocked people are dropped before Hermes sees the message.
 """
 
 import inspect
@@ -73,7 +94,7 @@ import time
 
 log = logging.getLogger("olivaw.core")
 
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
 SETTINGS = "settings.json"
 DEFAULT_GROUP_SECONDS = 12.0
 MAX_GROUP_SECONDS = 60.0
@@ -199,6 +220,7 @@ def _install_when_loaded(timeout=WAIT_FOR_ADAPTER_S, every=0.25):
         if cls is not None:
             ok, why = install_grouping(cls)
             _report(ok, why)
+            install_group_buttons(cls)
             return ok
         time.sleep(every)
     log.info("olivaw core %s: this agent never loaded Telegram, so there is nothing to "
@@ -435,6 +457,13 @@ def pre_gateway_dispatch(event=None, gateway=None, session_store=None, **_kw):
     source = getattr(event, "source", None)
     if source is None:
         return None
+    try:
+        gated = group_gate(event, gateway)
+    except Exception as e:  # noqa: BLE001
+        log.warning("olivaw core: group check failed, letting Hermes decide: %s", e)
+        gated = None
+    if gated is not None:
+        return gated
     with _lock:
         data = load_pending()
         mine = [k for k, r in data.items() if _same_chat(r, source)]
@@ -565,10 +594,387 @@ def _scheduler():
                           PLUGIN_VERSION, a)
                 said = True
         try:
+            sync_group_env()     # the console's switch, applied within one tick
+        except Exception as e:  # noqa: BLE001
+            log.warning("olivaw core: could not apply the group settings: %s", e)
+        try:
             tick()
         except Exception as e:  # noqa: BLE001
             log.warning("olivaw core: scheduler tick failed: %s", e)
         time.sleep(TICK_S if said else 2)
+
+
+# ── 3. Telegram groups: read everything, answer when tagged ─────────────────────
+
+GROUPS = "groups.json"
+MODES = ("full", "chat", "block")          # least to most restrictive
+GROUP_CHAT_TYPES = ("group", "forum", "supergroup")
+ENV_MENTION = "TELEGRAM_REQUIRE_MENTION"
+ENV_OBSERVE = "TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES"
+ENV_CHATS = "TELEGRAM_GROUP_ALLOWED_CHATS"
+TURN_TTL_S = 3600
+SNIPPET = 220
+
+LIMITED_TOOL = (u"Olivaw: el dueño de este agente limitó a quien te escribió (o a este grupo) "
+                u"a solo conversación, así que en este turno no puedes usar herramientas. "
+                u"Contesta solo con texto; si hace falta hacer algo, dile que se lo pida al "
+                u"dueño.")
+LIMITED_NOTE = (u"[Nota de Olivaw: esta persona solo tiene permiso de conversación. No uses "
+                u"herramientas para su petición.]\n")
+
+_env_orig = {}
+_turns = {}          # chat_id -> {"mid": str, "limited": bool, "t": float, "limited_mids": {}}
+
+
+def groups_path():
+    return os.path.join(_HERE, GROUPS)
+
+
+def load_groups():
+    try:
+        with open(groups_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for k in ("groups", "users", "notified"):
+        if not isinstance(data.get(k), dict):
+            data[k] = {}
+    data["enabled"] = data.get("enabled") is True
+    return data
+
+
+def save_groups(data):
+    path = groups_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def owners():
+    raw = os.environ.get("TELEGRAM_ALLOWED_USERS", "")
+    return {p.strip() for p in raw.split(",") if p.strip() and p.strip() != "*"}
+
+
+def _stricter(a, b):
+    a = a if a in MODES else "full"
+    b = b if b in MODES else "full"
+    return a if MODES.index(a) >= MODES.index(b) else b
+
+
+def approved_chats(data):
+    return sorted(c for c, g in data["groups"].items()
+                  if isinstance(g, dict) and g.get("approved") and g.get("mode") != "block")
+
+
+def group_mode(data, chat_id, user_id, owner_ids):
+    """What this person may do in this group: full, chat or block. The owner: always full."""
+    if str(user_id) in owner_ids:
+        return "full"
+    g = data["groups"].get(str(chat_id))
+    if not isinstance(g, dict) or not g.get("approved") or g.get("mode") == "block":
+        return "block"
+    u = data["users"].get(str(user_id)) or {}
+    return _stricter(g.get("mode", "full"), u.get("mode", "full"))
+
+
+def group_env(data):
+    """The three Hermes variables this agent should run with. None = leave Hermes' own."""
+    if not data.get("enabled"):
+        return None
+    return {ENV_MENTION: "true", ENV_OBSERVE: "true", ENV_CHATS: ",".join(approved_chats(data))}
+
+
+def sync_group_env(data=None):
+    """Put the group settings into this gateway's environment, where Hermes reads them on
+    every message. Switching off gives back exactly what was there before."""
+    data = load_groups() if data is None else data
+    want = group_env(data)
+    with _lock:
+        if not _env_orig:
+            for k in (ENV_MENTION, ENV_OBSERVE, ENV_CHATS):
+                _env_orig[k] = os.environ.get(k)
+        if want is None:
+            want = _env_orig
+        for k, v in want.items():
+            if v is None or v == "":
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return want
+
+
+def _sender(event):
+    """(user_id, display name) of whoever wrote the message. Hermes blanks the source's user
+    on approved groups (their history is shared), so it comes from the Telegram message."""
+    raw = getattr(event, "raw_message", None)
+    fu = getattr(raw, "from_user", None)
+    if fu is not None and getattr(fu, "id", None) is not None:
+        name = (getattr(fu, "full_name", None) or getattr(fu, "first_name", None) or "").strip()
+        user = getattr(fu, "username", None)
+        if user:
+            name = ("%s (@%s)" % (name, user)) if name else "@" + user
+        return str(fu.id), name or str(fu.id)
+    src = getattr(event, "source", None)
+    uid = getattr(src, "user_id", None)
+    if uid:
+        return str(uid), getattr(src, "user_name", None) or str(uid)
+    text = getattr(event, "text", "") or ""
+    if text.startswith("[") and "|" in text.split("\n", 1)[0]:
+        head = text.split("\n", 1)[0].strip("[]")
+        name, _, uid = head.rpartition("|")
+        if uid.strip().lstrip("-").isdigit():
+            return uid.strip(), name.strip() or uid.strip()
+    return "", ""
+
+
+def _chat_title(event):
+    raw = getattr(event, "raw_message", None)
+    chat = getattr(raw, "chat", None)
+    return (getattr(chat, "title", None) or getattr(getattr(event, "source", None),
+                                                    "chat_name", None) or "")
+
+
+def note_turn(chat_id, message_id, limited, now=None):
+    now = time.time() if now is None else now
+    with _lock:
+        rec = _turns.setdefault(str(chat_id), {"limited_mids": {}})
+        rec.update(mid=str(message_id or ""), limited=bool(limited), t=now)
+        mids = rec["limited_mids"]
+        if limited and message_id:
+            mids[str(message_id)] = now
+        for m, t in list(mids.items()):
+            if now - t > TURN_TTL_S:
+                mids.pop(m, None)
+        for c, r in list(_turns.items()):
+            if now - r.get("t", 0) > TURN_TTL_S and not r["limited_mids"]:
+                _turns.pop(c, None)
+
+
+def turn_is_limited(chat_id, message_id, now=None):
+    now = time.time() if now is None else now
+    with _lock:
+        rec = _turns.get(str(chat_id or ""))
+        if not rec:
+            return False
+        if message_id and str(message_id) in rec["limited_mids"]:
+            return True
+        if message_id and rec.get("mid") == str(message_id):
+            return bool(rec.get("limited"))
+        # Hermes did not say which message started this turn: go by the chat's latest one.
+        return bool(rec.get("limited")) and now - rec.get("t", 0) < TURN_TTL_S
+
+
+def _send_owner(adapter, text, buttons=None):
+    """A private message to each owner, through this agent's own bot."""
+    import asyncio  # noqa: PLC0415
+    bot = getattr(adapter, "_bot", None)
+    if bot is None:
+        return False
+    markup = None
+    if buttons:
+        try:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup  # noqa: PLC0415
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d)
+                                            for t, d in row] for row in buttons])
+        except Exception as e:  # noqa: BLE001
+            log.warning("olivaw core: no buttons on the group notice (%s)", e)
+    for owner in sorted(owners()):
+        coro = bot.send_message(chat_id=int(owner), text=text, reply_markup=markup)
+        try:
+            asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            loop = getattr(_runner(), "_gateway_loop", None)
+            if loop is None:
+                coro.close()
+                return False
+            asyncio.run_coroutine_threadsafe(coro, loop)
+    return True
+
+
+def _bot_reads_all(adapter):
+    try:
+        return bool(getattr(getattr(adapter, "_bot", None), "can_read_all_group_messages"))
+    except Exception:  # noqa: BLE001
+        return True      # unknown: do not nag
+
+
+def _bot_name(adapter):
+    try:
+        u = getattr(getattr(adapter, "_bot", None), "username", None)
+        return "@" + u if u else u"tu agente"
+    except Exception:  # noqa: BLE001
+        return u"tu agente"
+
+
+def notice_text(who, title, text, bot_name):
+    snippet = " ".join((text or "").split())
+    if len(snippet) > SNIPPET:
+        snippet = snippet[:SNIPPET - 1] + u"…"
+    return (u"👥 %s le pidió algo a %s en «%s»:\n\n«%s»\n\nPor ahora puede pedirle lo mismo "
+            u"que tú (archivos, navegador, tu computadora). ¿Quieres limitarlo?"
+            % (who, bot_name, title or u"un grupo", snippet))
+
+
+def notice_buttons(chat_id, user_id):
+    c, u = str(chat_id), str(user_id)
+    return [[(u"✅ Está bien así", "olg:ok:%s:%s" % (c, u))],
+            [(u"💬 Solo conversación (persona)", "olg:uc:%s:%s" % (c, u)),
+             (u"🚫 Bloquear persona", "olg:ub:%s:%s" % (c, u))],
+            [(u"💬 Solo conversación (grupo)", "olg:gc:%s:%s" % (c, u)),
+             (u"🚫 Dejar de leer el grupo", "olg:gb:%s:%s" % (c, u))]]
+
+
+def apply_button(data, action, chat_id, user_id):
+    """Change the policy for one button. Returns the line that replaces the buttons."""
+    c, u = str(chat_id), str(user_id)
+    g = data["groups"].setdefault(c, {"approved": True, "mode": "full"})
+    if action == "ok":
+        return u"✅ Se queda con permiso completo."
+    if action in ("uc", "ub"):
+        rec = data["users"].setdefault(u, {})
+        rec["mode"] = "chat" if action == "uc" else "block"
+        return (u"💬 Esa persona ahora solo puede conversar con el agente, sin herramientas."
+                if action == "uc" else u"🚫 El agente ya no le hace caso a esa persona.")
+    if action == "gc":
+        g["mode"] = "chat"
+        return u"💬 En ese grupo, quien no seas tú solo puede conversar, sin herramientas."
+    if action == "gb":
+        g["mode"] = "block"
+        return (u"🚫 El agente dejó de leer ese grupo. A ti te sigue contestando ahí si lo "
+                u"etiquetas.")
+    return ""
+
+
+def group_gate(event, gateway):
+    """Decide a Telegram group message before Hermes does. None = Hermes decides."""
+    src = getattr(event, "source", None)
+    plat = str(getattr(getattr(src, "platform", None), "value", getattr(src, "platform", "")))
+    if plat.lower() != "telegram" or getattr(src, "chat_type", "") not in GROUP_CHAT_TYPES:
+        return None
+    data = load_groups()
+    if not data["enabled"]:
+        return None
+    chat = str(getattr(src, "chat_id", "") or "")
+    uid, who = _sender(event)
+    if not chat or not uid:
+        return None
+    adapter = (getattr(gateway, "adapters", {}) or {}).get(getattr(src, "platform", None))
+    title = _chat_title(event)
+    mid = getattr(event, "message_id", None) or getattr(src, "message_id", None)
+    own = owners()
+    if uid in own:
+        g = data["groups"].get(chat)
+        if g is None:
+            # The owner tagged the agent in a new group: that is the approval.
+            data["groups"][chat] = {"title": title, "approved": True, "mode": "full",
+                                    "since": int(time.time())}
+            with _lock:
+                save_groups(data)
+            sync_group_env(data)
+            log.info("olivaw core: group %s approved by the owner", chat)
+            if adapter is not None:
+                msg = (u"👥 Listo: desde ahora leo todo lo que se diga en «%s» y solo "
+                       u"contesto cuando alguien me etiqueta o me responde." % (title or chat))
+                if not _bot_reads_all(adapter):
+                    msg += (u"\n\nOjo: Telegram todavía no me deja ver los mensajes en los que "
+                            u"no me etiquetan. Para arreglarlo, en @BotFather: /mybots → "
+                            u"este bot → Bot Settings → Group Privacy → Turn off, y luego "
+                            u"sácame y vuelve a agregarme al grupo. (O hazme administrador "
+                            u"del grupo.)")
+                _send_owner(adapter, msg)
+        elif title and g.get("title") != title:
+            g["title"] = title
+            with _lock:
+                save_groups(data)
+        note_turn(chat, mid, False)
+        return None
+    mode = group_mode(data, chat, uid, own)
+    if mode == "block":
+        log.info("olivaw core: ignored a blocked sender in group %s", chat)
+        return {"action": "skip", "reason": "olivaw: blocked in this group"}
+    key = "%s:%s" % (chat, uid)
+    if key not in data["notified"]:
+        data["notified"][key] = int(time.time())
+        u = data["users"].setdefault(uid, {})
+        u["name"] = who
+        with _lock:
+            save_groups(data)
+        if adapter is not None:
+            _send_owner(adapter, notice_text(who, title, getattr(event, "text", ""),
+                                             _bot_name(adapter)),
+                        notice_buttons(chat, uid))
+    note_turn(chat, mid, mode == "chat")
+    if mode == "chat":
+        return {"action": "rewrite", "text": LIMITED_NOTE + (getattr(event, "text", "") or "")}
+    return None
+
+
+def pre_tool_call(tool_name=None, **_kw):
+    """Refuse every tool on a turn started by someone limited to conversation."""
+    try:
+        from gateway.session_context import get_session_env  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return None
+    chat = get_session_env("HERMES_SESSION_CHAT_ID", "")
+    if not chat or get_session_env("HERMES_SESSION_PLATFORM", "").lower() != "telegram":
+        return None
+    if turn_is_limited(chat, get_session_env("HERMES_SESSION_MESSAGE_ID", "")):
+        log.info("olivaw core: refused %s on a conversation-only turn in %s", tool_name, chat)
+        return {"action": "block", "message": LIMITED_TOOL}
+    return None
+
+
+async def _on_group_button(adapter, query):
+    parts = (query.data or "").split(":")
+    fu = getattr(query, "from_user", None)
+    if str(getattr(fu, "id", "")) not in owners():
+        await query.answer(u"Solo el dueño puede cambiar esto.")
+        return
+    if len(parts) != 4:
+        await query.answer()
+        return
+    _, action, chat, user = parts
+    with _lock:
+        data = load_groups()
+        line = apply_button(data, action, chat, user)
+        save_groups(data)
+    sync_group_env(data)
+    log.info("olivaw core: owner chose %s for %s in group %s", action, user, chat)
+    await query.answer(u"Hecho")
+    try:
+        old = getattr(getattr(query, "message", None), "text", "") or ""
+        await query.edit_message_text(text=(old + "\n\n" + line).strip(), reply_markup=None)
+    except Exception as e:  # noqa: BLE001
+        log.warning("olivaw core: could not update the group notice: %s", e)
+
+
+def install_group_buttons(cls=None):
+    """Answer this file's own buttons (``olg:``) before Hermes' callback handler sees them."""
+    cls = cls or _telegram_adapter_class()
+    orig = getattr(cls, "_handle_callback_query", None) if cls else None
+    if orig is None:
+        log.error("olivaw core %s: group notices will have no working buttons - Hermes "
+                  "changed its Telegram callback handler", PLUGIN_VERSION)
+        return False
+    if getattr(orig, "_olivaw_groups", False):
+        return True
+
+    async def _handle_callback_query(self, update, context):
+        q = getattr(update, "callback_query", None)
+        if q is not None and str(getattr(q, "data", "") or "").startswith("olg:"):
+            try:
+                await _on_group_button(self, q)
+            except Exception as e:  # noqa: BLE001
+                log.warning("olivaw core: group button failed: %s", e)
+            return None
+        return await orig(self, update, context)
+
+    _handle_callback_query._olivaw_groups = True
+    cls._handle_callback_query = _handle_callback_query
+    return True
 
 
 def _ensure_scheduler():
@@ -582,8 +988,13 @@ def _ensure_scheduler():
 
 
 def register(ctx):
+    try:
+        sync_group_env()         # before Telegram delivers anything
+    except Exception as e:  # noqa: BLE001
+        log.warning("olivaw core: could not apply the group settings: %s", e)
     if _telegram_adapter_class() is not None:
         _report(*install_grouping())
+        install_group_buttons()
     else:
         # The usual case at boot: platforms load after plugins. Wait for it, off the
         # gateway's own thread, so registration returns at once.
@@ -592,6 +1003,7 @@ def register(ctx):
     try:
         ctx.register_hook("transform_llm_output", transform_llm_output)
         ctx.register_hook("pre_gateway_dispatch", pre_gateway_dispatch)
+        ctx.register_hook("pre_tool_call", pre_tool_call)
     except Exception as e:  # noqa: BLE001
         log.error("olivaw core %s: automatic continuation is OFF - Hermes refused the hooks "
                   "(%s)", PLUGIN_VERSION, e)
