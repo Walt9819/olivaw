@@ -36,7 +36,11 @@ import hq_store as S  # noqa: E402
 PORT = int(os.environ.get("OLIVAW_HQ_PANEL_PORT") or 8770)
 PAGE = os.path.join(os.path.dirname(HERE), "hq", "panel", "index.html")
 SYNC_EVERY_S = 120
-READ_ROUTES = ["estado", "diagnostico", "registros", "ajustes", "canal", "limites"]
+READ_ROUTES = ["estado", "diagnostico", "registros", "ajustes", "canal", "limites", "grupos"]
+# The changes the panel may ASK for. Asking is all it does: the customer's Olivaw still runs
+# its own rules - done at once only if the owner pre-approved it, otherwise a request she
+# approves or refuses in her console.
+PANEL_FIXES = ["grupos_telegram"]
 TICKET_STATES = ["abierto", "respondido", "necesita_persona", "cerrado"]
 KEY = secrets.token_urlsafe(24)
 
@@ -231,10 +235,10 @@ def act(path, body):
             return S.hq("POST", "/admin/telegram/link", {"install": str(body.get("install") or "")})
         if path == "/api/support":
             route = body.get("route")
-            if route not in READ_ROUTES:
+            if route not in READ_ROUTES and route not in PANEL_FIXES:
                 return {"ok": False, "error": "Desde el panel sólo se puede mirar, no reparar."}
             args = {k: str(v)[:60] for k, v in (body.get("args") or {}).items()
-                    if k in ("agente", "lineas") and v}
+                    if k in ("agente", "lineas", "valor") and v}
             return after(S.hq("POST", "/admin/support/call", {
                 "install": str(body.get("install") or ""), "route": route, "args": args}, timeout=70))
         if path == "/api/live":

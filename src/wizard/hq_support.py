@@ -127,7 +127,8 @@ def route_ajustes(install_dir, args):
             per_agent[a["slug"]] = {
                 "agrupar_mensajes_s": olivaw_plugin.group_seconds(prof),
                 "retomar_tras_limite": olivaw_plugin.auto_continue(prof),
-                "continuaciones_pendientes": len(olivaw_plugin.pending(prof) or [])}
+                "continuaciones_pendientes": len(olivaw_plugin.pending(prof) or []),
+                "grupos_telegram": _groups_summary(prof)}
         except Exception as e:  # noqa: BLE001
             per_agent[a["slug"]] = {"error": str(e)[:120]}
     cfg = _json_file(install_dir, "updater.config.json") or {}
@@ -140,6 +141,28 @@ def route_ajustes(install_dir, args):
                                                                "last_error")}
                                      for k, v in (bk.get("agents") or {}).items()}},
             "hq": hq.consent(install_dir)}
+
+
+def _groups_summary(prof, ask_telegram=False):
+    """Telegram groups for one agent, as COUNTS: a group's name and its people's names are
+    the customer's, so support sees how many and in what state, never who."""
+    from . import tg_groups  # noqa: PLC0415
+    st = tg_groups.status(None if prof in (None, "", "default") else prof,
+                          ask_telegram=ask_telegram)
+    gs = st.get("groups") or []
+    out = {"encendido": bool(st.get("enabled")), "tiene_bot": bool(st.get("has_bot")),
+           "grupos_aprobados": sum(1 for g in gs if g.get("approved")),
+           "grupos_esperando": sum(1 for g in gs if not g.get("approved")),
+           "limitados": sum(1 for g in gs if g.get("approved") and g.get("mode") != "full")
+           + sum(1 for u in st.get("users") or [] if u.get("mode") != "full")}
+    if ask_telegram:
+        out["bot_lee_todo"] = st.get("reads_all")
+    return out
+
+
+def route_grupos(install_dir, args):
+    prof = _profile(install_dir, args)
+    return {"agente": prof, **_groups_summary(prof, ask_telegram=True)}
 
 
 def route_canal(install_dir, args):
@@ -156,13 +179,14 @@ def route_limites(install_dir, args):
 
 READ = {"estado": route_estado, "diagnostico": route_diagnostico,
         "registros": route_registros, "ajustes": route_ajustes, "canal": route_canal,
-        "limites": route_limites}
+        "limites": route_limites, "grupos": route_grupos}
 LABELS = {"estado": "Ver el estado de Olivaw y tus agentes",
           "diagnostico": "Hacer un diagnóstico completo (como Olivaw SOS)",
           "registros": "Leer los registros técnicos (sin conversaciones)",
           "ajustes": "Ver tus ajustes (sin contraseñas)",
           "canal": "Comprobar la conexión con Telegram",
-          "limites": "Ver los límites de uso recientes"}
+          "limites": "Ver los límites de uso recientes",
+          "grupos": "Ver si un agente está en grupos de Telegram (cuántos, sin nombres)"}
 
 
 # ── what support may fix (phase 4) ────────────────────────────────────────────
@@ -263,6 +287,15 @@ def fix_repair_plugin(install_dir, args):
     return {"done": bool(r.get("ok")), "detail": r.get("detail") or "Piezas de Olivaw revisadas."}
 
 
+def _tg_groups():
+    from . import tg_groups  # noqa: PLC0415
+    return tg_groups
+
+
+def _truthy(raw):
+    return str(raw).strip().lower() in ("1", "true", "si", "sí", "on", "encender", "encendido")
+
+
 def _plugin():
     from . import olivaw_plugin  # noqa: PLC0415
     return olivaw_plugin
@@ -274,11 +307,18 @@ SETTINGS = {
         lambda p: _plugin().group_seconds(p),
         lambda p, v: _plugin().set_group_seconds(v, p),
         lambda raw: max(3, min(60, int(raw)))),
+    "grupos_telegram": (
+        lambda p: _tg_groups().load(p)["enabled"],
+        lambda p, v: _tg_groups().set_enabled(v, p),
+        lambda raw: _truthy(raw)),
     "retomar_tras_limite": (
         lambda p: _plugin().auto_continue(p),
         lambda p, v: _plugin().set_auto_continue(v, p),
-        lambda raw: str(raw).strip().lower() in ("1", "true", "si", "sí", "on")),
+        lambda raw: _truthy(raw)),
 }
+SETTING_LABELS = {"agrupar_mensajes_s": "Segundos para agrupar mensajes",
+                  "retomar_tras_limite": "Retomar solo tras el límite de uso",
+                  "grupos_telegram": "Grupos de Telegram"}
 
 
 def fix_set_setting(install_dir, args):
@@ -296,7 +336,15 @@ def fix_set_setting(install_dir, args):
             "detail": "%s: %s → %s" % (clave, old, new)}
 
 
-FIX = {"reconnect_channel": fix_reconnect_channel, "restart_agent": fix_restart_agent,
+def fix_telegram_groups(install_dir, args):
+    """Its own repair (not only a set_setting key) so the owner can PRE-APPROVE it: turning
+    an agent's group reading on or off is the one setting customers ask support for by
+    name. Recorded as a set_setting change, so «Deshacer» in the console works the same."""
+    return fix_set_setting(install_dir, {"agente": args.get("agente"),
+                                         "clave": "grupos_telegram", "valor": args.get("valor")})
+
+
+FIX = {"reconnect_channel": fix_reconnect_channel, "grupos_telegram": fix_telegram_groups, "restart_agent": fix_restart_agent,
        "restart_brain": fix_restart_brain, "apply_update": fix_apply_update,
        "repair_plugin": fix_repair_plugin, "set_setting": fix_set_setting}
 FIX_LABELS = {"reconnect_channel": "Reconectar Telegram o WhatsApp",
@@ -304,7 +352,8 @@ FIX_LABELS = {"reconnect_channel": "Reconectar Telegram o WhatsApp",
               "restart_brain": "Reiniciar la conexión con el cerebro",
               "apply_update": "Instalar una actualización de Olivaw",
               "repair_plugin": "Reparar las piezas de Olivaw de un agente",
-              "set_setting": "Cambiar un ajuste"}
+              "set_setting": "Cambiar un ajuste",
+              "grupos_telegram": "Encender o apagar los grupos de Telegram de un agente"}
 LABELS.update(FIX_LABELS)
 APPROVAL_TTL_S = 24 * 3600
 
@@ -315,7 +364,10 @@ def _describe(route, args):
     if args.get("agente"):
         bits.append("agente %s" % args["agente"])
     if route == "set_setting":
-        bits.append("%s = %s" % (args.get("clave"), args.get("valor")))
+        bits.append("%s = %s" % (SETTING_LABELS.get(args.get("clave"), args.get("clave")),
+                                 args.get("valor")))
+    if route == "grupos_telegram":
+        bits.append("encender" if _truthy(args.get("valor")) else "apagar")
     return label + (" (%s)" % ", ".join(bits) if bits else "")
 
 

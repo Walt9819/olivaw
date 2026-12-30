@@ -8,6 +8,8 @@
   python tools/hq_admin.py recommendations [--install ins_...]
   python tools/hq_admin.py support ins_... estado|diagnostico|registros|ajustes|canal|limites
                                     [--arg agente=heraldo] [--arg lineas=200]
+  python tools/hq_admin.py support ins_... grupos --arg agente=heraldo   (grupos de Telegram)
+  python tools/hq_admin.py support ins_... grupos_telegram --arg agente=heraldo --arg valor=on|off
   python tools/hq_admin.py support-status ins_...
   python tools/hq_admin.py repairs ins_...          (lo que el cliente aprobó, rechazó o deshizo)
   python tools/hq_admin.py tickets [--status abierto|respondido|necesita_persona|cerrado]

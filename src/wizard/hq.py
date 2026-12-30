@@ -52,10 +52,14 @@ PREAPPROVABLE = (
     ("restart_brain", "Reiniciar la conexión con el cerebro (Claude o Codex)", True),
     ("apply_update", "Instalar una actualización de Olivaw", True),
     ("repair_plugin", "Reparar las piezas de Olivaw dentro de un agente", True),
+    # Off unless ticked: it changes what an agent hears, so it is not a repair - but it is
+    # the one change customers ask support for by name, and waiting for the console to
+    # say yes to their own request is a step they should be able to skip.
+    ("grupos_telegram", "Encender o apagar los grupos de Telegram de un agente", False),
 )
 ALWAYS_ASKS = ("Cambiar los ajustes o la personalidad de un agente",
                "Cambiar el cerebro, los canales o lo que un agente puede hacer",
-               "Encender o apagar funciones")
+               "Encender o apagar otras funciones")
 NEVER = ("Leer tus conversaciones o los archivos de tus agentes",
          "Ver tus contraseñas, llaves o tokens (la bóveda queda cerrada para HQ)",
          "Emparejar un teléfono, borrar un agente o tocar el respaldo en GitHub")

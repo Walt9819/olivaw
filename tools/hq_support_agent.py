@@ -55,12 +55,16 @@ Si el cliente tiene encendido "Soporte: puede ver", puedes mirar su Olivaw con l
 Bash, ÚNICAMENTE con este comando (cualquier otro será rechazado):
   python tools/hq_admin.py support %(install)s <consulta> [--arg clave=valor]
 Consultas: estado (versión, agentes, puentes), diagnostico (completo, tarda), registros \
-(--arg agente=<slug> --arg lineas=200), ajustes, canal (--arg agente=<slug>: Telegram), limites.
+(--arg agente=<slug> --arg lineas=200), ajustes, canal (--arg agente=<slug>: Telegram), limites, \
+grupos (--arg agente=<slug>: si lee grupos de Telegram, cuántos, y si su bot puede leer todo).
 Mira antes de responder cuando el problema sea técnico.
 
 Si además tiene encendido "Soporte: puede arreglar" (%(fix)s), puedes reparar con el mismo \
 comando: reconnect_channel / restart_agent / restart_brain / repair_plugin (--arg agente=<slug>), \
-apply_update, y set_setting (--arg agente=<slug> --arg clave=agrupar_mensajes_s|retomar_tras_limite \
+apply_update, grupos_telegram (--arg agente=<slug> --arg valor=on|off: que el agente lea o deje \
+de leer sus grupos de Telegram; si lo enciendes, explícale que debe agregar el bot al grupo y \
+etiquetarlo una vez, y que en @BotFather → Bot Settings → Group Privacy debe estar en Turn off), \
+y set_setting (--arg agente=<slug> --arg clave=agrupar_mensajes_s|retomar_tras_limite|grupos_telegram \
 --arg valor=...). Lo que el cliente pre-aprobó (%(pre)s) se hace al instante y él recibe un \
 aviso; lo demás responde "needs_approval": el cliente lo aprueba en su consola, y se lo dices en \
 tu respuesta. Repara sólo lo necesario y comprueba después con una consulta (estado o canal). \

@@ -807,4 +807,104 @@ const Map<String, (String, String)> _table = {
   'Esta app': ('This app', 'Diese App'),
   'Contando el trabajo…': ('Counting the work…', 'Arbeit wird gezählt…'),
   'Un agente por vez.': ('One agent at a time.', 'Ein Agent nach dem anderen.'),
+  'Solo conversación': (
+    'Conversation only',
+    'Nur Unterhaltung'
+  ),
+  'Bloqueado': (
+    'Blocked',
+    'Gesperrt'
+  ),
+  'Permiso completo': (
+    'Full permission',
+    'Volle Berechtigung'
+  ),
+  'Esta computadora todavía no tiene grupos de Telegram. Actualiza Olivaw.': (
+    'This computer does not have Telegram groups yet. Update Olivaw.',
+    'Dieser Computer hat noch keine Telegram-Gruppen. Aktualisiere Olivaw.'
+  ),
+  '¿Quitar este grupo?': (
+    'Remove this group?',
+    'Diese Gruppe entfernen?'
+  ),
+  'Deja de leerlo. Si vuelve a escribir ahí, tendrás que aprobarlo otra vez.': (
+    'It stops reading it. If it is written to there again, you will have to approve it again.',
+    'Er liest sie nicht mehr. Wenn dort wieder geschrieben wird, musst du sie erneut freigeben.'
+  ),
+  'Quitar': (
+    'Remove',
+    'Entfernen'
+  ),
+  'Grupos de Telegram': (
+    'Telegram groups',
+    'Telegram-Gruppen'
+  ),
+  'Preguntándole a la computadora…': (
+    'Asking the computer…',
+    'Frage den Computer…'
+  ),
+  'Leer sus grupos de Telegram': (
+    'Read its Telegram groups',
+    'Seine Telegram-Gruppen lesen'
+  ),
+  'Lee todo lo que se dice en los grupos aprobados y solo contesta cuando lo etiquetan (@) o le responden.': (
+    'It reads everything said in approved groups and only answers when tagged (@) or replied to.',
+    'Er liest alles in freigegebenen Gruppen und antwortet nur, wenn er markiert (@) oder ihm geantwortet wird.'
+  ),
+  'Para cambiar esto, este teléfono necesita el permiso de configuración.': (
+    'To change this, this phone needs the settings permission.',
+    'Um das zu ändern, braucht dieses Telefon die Einstellungs-Berechtigung.'
+  ),
+  'Este agente todavía no tiene bot de Telegram.': (
+    'This agent does not have a Telegram bot yet.',
+    'Dieser Agent hat noch keinen Telegram-Bot.'
+  ),
+  'Telegram todavía no le deja leer todo: en @BotFather → /mybots → {0} → Bot Settings → Group Privacy → Turn off. Luego sácalo del grupo y vuelve a agregarlo (o hazlo administrador).': (
+    'Telegram does not let it read everything yet: in @BotFather → /mybots → {0} → Bot Settings → Group Privacy → Turn off. Then remove it from the group and add it again (or make it an admin).',
+    'Telegram lässt ihn noch nicht alles lesen: in @BotFather → /mybots → {0} → Bot Settings → Group Privacy → Turn off. Dann entferne ihn aus der Gruppe und füge ihn wieder hinzu (oder mach ihn zum Admin).'
+  ),
+  'su bot': (
+    'its bot',
+    'seinen Bot'
+  ),
+  'Para aprobar un grupo, agrégalo y etiquétalo tú una vez. Cualquiera del grupo puede pedirle cosas; la primera vez que alguien lo hace te aviso por Telegram para que decidas si lo limitas.': (
+    'To approve a group, add it and tag it yourself once. Anyone in the group can ask it things; the first time someone does, you get a Telegram message so you can decide whether to limit them.',
+    'Um eine Gruppe freizugeben, füge ihn hinzu und markiere ihn selbst einmal. Jeder in der Gruppe kann ihn um etwas bitten; beim ersten Mal bekommst du eine Telegram-Nachricht und entscheidest, ob du die Person einschränkst.'
+  ),
+  'Esperando tu aprobación': (
+    'Waiting for your approval',
+    'Wartet auf deine Freigabe'
+  ),
+  'Alguien lo agregó; no lee nada hasta que lo apruebes.': (
+    'Someone added it; it reads nothing until you approve.',
+    'Jemand hat ihn hinzugefügt; er liest nichts, bis du zustimmst.'
+  ),
+  'Grupos que lee': (
+    'Groups it reads',
+    'Gruppen, die er liest'
+  ),
+  'Ninguno todavía.': (
+    'None yet.',
+    'Noch keine.'
+  ),
+  'Nadie más le ha pedido nada.': (
+    'Nobody else has asked it anything.',
+    'Niemand sonst hat ihn um etwas gebeten.'
+  ),
+  '{0} persona(s) le han pedido cosas': (
+    '{0} person(s) have asked it things',
+    '{0} Person(en) haben ihn um etwas gebeten'
+  ),
+  'Personas': (
+    'People',
+    'Personen'
+  ),
+  '«Solo conversación»: contesta, pero no usa ninguna herramienta. Tú siempre tienes permiso completo.': (
+    '“Conversation only”: it answers but uses no tools. You always have full permission.',
+    '„Nur Unterhaltung“: er antwortet, benutzt aber keine Werkzeuge. Du hast immer volle Berechtigung.'
+  ),
+  'Lee el grupo y contesta solo si lo etiquetan.': (
+    'Reads the group, answers only when tagged.',
+    'Liest die Gruppe, antwortet nur, wenn markiert.'
+  ),
 };

@@ -109,7 +109,8 @@ def unit(tmp):
 
     print("=== the read routes ===")
     check("the read list is exactly what support may see", set(S.READ) ==
-          {"estado", "diagnostico", "registros", "ajustes", "canal", "limites"}, set(S.READ))
+          {"estado", "diagnostico", "registros", "ajustes", "canal", "limites", "grupos"},
+          set(S.READ))
     r = S.handle_call(inst, frame("estado"))
     check("estado answers", r["ok"] and r["data"]["version"] == "1.0.102", r)
     r = S.handle_call(inst, frame("ajustes"))
@@ -193,6 +194,49 @@ def fixes(tmp):
         r = S.undo(inst, ch["id"])
         check("and it can be undone from the console", r["ok"] and OP.group_seconds(None) == before, r)
         check("once", not S.undo(inst, ch["id"])["ok"])
+
+        print("=== Telegram groups, per agent, from HQ ===")
+        from wizard import tg_groups as TG
+        gpath = TG.path(None)
+        check("groups start off", TG.load(None)["enabled"] is False)
+        r = S.handle_call(inst, frame("grupos_telegram", {"agente": "default", "valor": "on"}),
+                          notify=note)
+        check("not pre-approved: HQ asks the owner first", r["error"] == "needs_approval"
+              and TG.load(None)["enabled"] is False, r)
+        check("the request reads as a person would say it",
+              "grupos de Telegram" in told[-1] and "encender" in told[-1], told[-1])
+        r = S.decide(inst, r["data"]["approval"], True)
+        check("approved: the agent reads its groups", r["ok"] and TG.load(None)["enabled"] is True, r)
+        ch = S.changes(inst)[0]
+        check("written down as an undoable setting", ch["route"] == "set_setting"
+              and ch["args"]["clave"] == "grupos_telegram" and ch["old"] is False
+              and ch["new"] is True, ch)
+        r = S.undo(inst, ch["id"])
+        check("and «Deshacer» turns it back off", r["ok"] and TG.load(None)["enabled"] is False, r)
+        d = H.load(inst)
+        d["consent"]["preapproved"] = ["reconnect_channel", "grupos_telegram"]
+        H.save(inst, d)
+        n = len(told)
+        r = S.handle_call(inst, frame("grupos_telegram", {"agente": "default", "valor": "on"}),
+                          notify=note)
+        check("pre-approved: done at once", r["ok"] and TG.load(None)["enabled"] is True, r)
+        check("and the owner is told", len(told) == n + 1 and "pre-aprobado" in told[-1], told[-1:])
+        r = S.handle_call(inst, frame("grupos_telegram", {"agente": "default", "valor": "off"}),
+                          notify=note)
+        check("and off again", r["ok"] and TG.load(None)["enabled"] is False, r)
+        r = S.run_fix(inst, "grupos_telegram", {"agente": "noexiste", "valor": "on"})
+        check("an agent that does not exist is refused", r["done"] is False, r)
+        d = TG.load(None)
+        d["groups"]["-100123"] = {"approved": True, "mode": "chat", "title": "Familia Pérez"}
+        d["users"]["555"] = {"name": "Ana Secreta", "mode": "full"}
+        TG.save(d, None)
+        g = S.route_grupos(inst, {"agente": "default"})
+        blob = json.dumps(g, ensure_ascii=False) + json.dumps(S.route_ajustes(inst, {}),
+                                                              ensure_ascii=False, default=str)
+        check("support sees counts", g["grupos_aprobados"] == 1 and g["limitados"] == 1, g)
+        check("never a group's or a person's name", "Familia" not in blob and "Ana" not in blob
+              and "-100123" not in blob)
+        os.remove(gpath)
         r = S.handle_call(inst, frame("set_setting", {"clave": "borrar_todo", "valor": "1"}), notify=note)
         r = S.decide(inst, r["data"]["approval"], True)
         check("an unknown setting is not changed", not r["ok"], r)

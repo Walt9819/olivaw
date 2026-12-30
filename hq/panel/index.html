@@ -182,7 +182,7 @@ const CHANNEL = { telegram: "Telegram", whatsapp: "WhatsApp", cron: "Rutinas", s
 const DAYPART = ["madrugada", "mañana", "tarde", "noche"];
 const STATUS = { abierto: ["warning", "Abierta"], respondido: ["good", "Respondida"], necesita_persona: ["critical", "Necesita persona"], cerrado: ["neutral", "Cerrada"] };
 const ANSWER = { interesa: ["good", "Le interesa"], hecha: ["good", "Ya lo hace"], no: ["neutral", "No, gracias"] };
-const READS = [["estado", "Estado"], ["diagnostico", "Diagnóstico completo"], ["registros", "Registros"], ["ajustes", "Ajustes"], ["canal", "Canal de Telegram"], ["limites", "Límites"]];
+const READS = [["estado", "Estado"], ["diagnostico", "Diagnóstico completo"], ["registros", "Registros"], ["ajustes", "Ajustes"], ["canal", "Canal de Telegram"], ["limites", "Límites"], ["grupos", "Grupos de Telegram"]];
 const st = (cls, txt) => `<span class="st ${cls}">${esc(txt)}</span>`;
 const tStatus = (s) => st(...(STATUS[s] || ["neutral", s]));
 
@@ -490,7 +490,17 @@ function tabSoporte(p, d) {
     <div class="row"><input type="text" id="sAg" placeholder="agente (para registros o canal), ej. default" style="max-width:260px"><input type="number" id="sLn" placeholder="líneas" style="max-width:110px"></div>
     <div class="row" style="margin-top:10px">${READS.map(([k, l]) => `<button class="btn" data-r="${k}">${esc(l)}</button>`).join("")}</div>
     <div id="sOut" style="margin-top:12px"></div>
-    <p class="small muted">Las reparaciones las pide el agente de soporte: lo pre-aprobado se hace solo y lo demás lo aprueba el cliente en su consola.</p></div>`;
+    <p class="small muted">Las reparaciones las pide el agente de soporte: lo pre-aprobado se hace solo y lo demás lo aprueba el cliente en su consola.</p></div>
+    <div class="card"><h3>Grupos de Telegram de un agente</h3>
+    <p class="small muted">Que el agente escrito arriba lea (o deje de leer) sus grupos de Telegram. Si el cliente no lo pre-aprobó, le llega como solicitud a su consola y a su Telegram. ${c.support_fix ? "" : st("warning", "Tiene apagado «Soporte puede arreglar»")}</p>
+    <div class="row"><button class="btn" data-g="on">Encender grupos</button><button class="btn" data-g="off">Apagar grupos</button></div>
+    <div id="gOut" style="margin-top:12px"></div></div>`;
+  $$("[data-g]", p).forEach((b) => b.onclick = () => busy(b, async () => {
+    const ag = $("#sAg").value.trim() || "default";
+    const r = await api("/api/support", { install: cur.id, route: "grupos_telegram", args: { agente: ag, valor: b.dataset.g } });
+    const why = { needs_approval: "le pedí permiso al cliente (vence en 24 h)", no_consent_fix: "no tiene encendido «Soporte puede arreglar»", not_connected: "su Olivaw no está conectado ahora", not_allowed: "su versión todavía no lo tiene" };
+    $("#gOut").innerHTML = r.ok ? st("good", "Hecho") + ` <span>${esc((r.data && r.data.detail) || "")}</span>` : st(r.error === "needs_approval" ? "warning" : "serious", "Pendiente") + ` <span>${esc(why[r.error] || r.error || "")}</span>`;
+  }));
   $$("[data-r]", p).forEach((b) => b.onclick = () => busy(b, async () => {
     $("#sOut").innerHTML = `<span class="muted">Preguntando a su Olivaw… (el diagnóstico tarda hasta un minuto)</span>`;
     const args = {}; if ($("#sAg").value.trim()) args.agente = $("#sAg").value.trim(); if ($("#sLn").value) args.lineas = $("#sLn").value;

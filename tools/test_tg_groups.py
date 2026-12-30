@@ -373,6 +373,35 @@ def test_wiring():
           'PLUGIN_VERSION = "1.1.0"' not in io.open(BODY, encoding="utf-8").read())
 
 
+def test_phone_and_menu():
+    print("=== the phone may read with 'ver' and change with 'config' ===")
+    from wizard import pairing
+    check("read: ver is enough", pairing.allowed("tggroups/get", ["ver"]))
+    check("change: not without config", not pairing.allowed("tggroups/set",
+                                                            ["ver", "hablar", "tareas", "operar"]))
+    check("change: with config", pairing.allowed("tggroups/set", ["ver", "config"]))
+    dart = io.open(os.path.join(ROOT, "app", "lib", "settings.dart"), encoding="utf-8").read()
+    screen = io.open(os.path.join(ROOT, "app", "lib", "tg_groups.dart"), encoding="utf-8").read()
+    check("the agent's settings open the groups screen", "TgGroupsScreen(" in dart)
+    check("the screen uses the same two routes", "/api/tggroups/get" in screen
+          and "/api/tggroups/set" in screen)
+
+    print("=== the desktop menu: every page has a group, groups is findable ===")
+    import re as _re
+    js = io.open(os.path.join(ROOT, "src", "wizard", "web", "app.js"), encoding="utf-8").read()
+    secs = _re.findall(r'\{ id: "([a-z-]+)", scope: "(agent|team|dash)"', js)
+    grouped = js[js.index("var SEC_GROUPS"):js.index("var SEC_KEYS")]
+    lost = [i for i, sc in secs if sc != "dash" and i != "home" and '"%s"' % i not in grouped]
+    check("no page falls into «Más»", not lost, lost)
+    check("Grupos de Telegram sits under «Cómo le hablan»",
+          _re.search(r'"Cómo le hablan", \[[^\]]*"grupos"', grouped) is not None)
+    keys = js[js.index("var SEC_KEYS"):js.index("function secGroups")]
+    check("searching «telegram» finds the groups page", _re.search(r'grupos: "telegram', keys))
+    html = io.open(os.path.join(ROOT, "src", "wizard", "web", "index.html"),
+                   encoding="utf-8").read()
+    check("the sidebar has a search box", 'id="navSearch"' in html)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="olivaw-tgg-")
     saved = os.environ.get("TELEGRAM_ALLOWED_USERS")
@@ -387,6 +416,7 @@ def main():
         test_console(tmp)
         test_hermes_still_has_it()
         test_wiring()
+        test_phone_and_menu()
     finally:
         for k in ("TELEGRAM_REQUIRE_MENTION", "TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES",
                   "TELEGRAM_GROUP_ALLOWED_CHATS"):

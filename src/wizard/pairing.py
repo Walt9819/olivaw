@@ -104,6 +104,9 @@ ROUTES = {
     # How much work has been done, which is the same kind of question as "what
     # agents are there" - a phone that may look may see it.
     "stats/usage": "ver",
+    # Which Telegram groups an agent reads and who has given it orders there: the same
+    # page the console shows. Changing any of it (on/off, approve, limit) is config.
+    "tggroups/get": "ver",
     # talking
     "talk/sessions": "hablar",
     "talk/history": "hablar",
@@ -181,6 +184,7 @@ ROUTES = {
     "channel/": "config",
     "numbers/update": "config",
     "update/apply": "config",
+    "tggroups/set": "config",
 }
 
 # Routes a phone may never reach even with every permission on, because they exist to

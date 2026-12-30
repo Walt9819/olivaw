@@ -153,6 +153,7 @@
     el("stepper").hidden = con;
     el("navTree").hidden = !con;
     if (el("navPill")) el("navPill").hidden = !con;
+    if (el("navSearch")) el("navSearch").hidden = !con;
     if (el("closeBtn")) el("closeBtn").hidden = !con;
     if (el("toConsole")) el("toConsole").hidden = con || !hasAnyAgent();
     if (el("brandSub"))
@@ -315,6 +316,15 @@
     { id: "home", scope: "agent", icon: "🏠", label: "Resumen",
       blurb: "Cómo está y qué puedes hacer con él",
       render: secAgentHome, wire: eAgentHome },
+    // The same card the Resumen shows, on its own page: "where is Telegram?" was a real
+    // question, and the answer cannot be "scroll down the front page".
+    { id: "estado-canales", scope: "agent", icon: "📶", label: "Telegram y estado",
+      blurb: "¿Está conectado? Reconectar",
+      title: "Cómo le hablan",
+      lead: "El estado de cada canal de este agente — su bot de Telegram, WhatsApp y los " +
+            "demás — y qué hacer si alguno falla.",
+      render: function () { return connCard().replace("<h2>Cómo le hablan</h2>", ""); },
+      wire: loadConn },
     // WhatsApp gets its own page rather than a <details> among five others: it is the
     // channel with STATE the owner needs to see (is it connected? which numbers?) and the
     // only one that can have several accounts on one agent.
@@ -407,6 +417,7 @@
             "nada sin tu sí — y lo que descartes no vuelve a proponerlo.",
       render: function () { return secProposals(true); } },
     { id: "llaves", scope: "agent", icon: "🔑", label: "Llaves y contraseñas",
+      blurb: "Para entrar en sitios por ti",
       title: "Las llaves que este agente puede usar",
       lead: "Para entrar en sitios por ti — Google, un banco, un panel — sin que la " +
             "contraseña pase nunca por la conversación. Tú la escribes aquí una vez; " +
@@ -455,6 +466,100 @@
             "versión estás y puedes forzarlo si no quieres esperar.",
       render: secUpdate, wire: eUpdate }
   ];
+
+  // -- how the menu is grouped ------------------------------------------------------
+  // The sidebar used to be every page in the order it was written, eleven under an agent
+  // and fourteen under the team, and the owner could not find "Grupos de Telegram" in it.
+  // So pages sit under a few plain questions. A page missing from this table is not lost:
+  // it lands under "Más", which is the cue to give it a home here.
+  var SEC_GROUPS = {
+    agent: [
+      ["Cómo le hablan", ["estado-canales", "whatsapp", "grupos", "canales", "hablar"]],
+      ["Qué sabe y qué hace", ["habilidades", "llaves", "tareas", "conexiones"]],
+      ["Memoria y gasto", ["gasto", "recuerdos"]]
+    ],
+    team: [
+      ["Lo que está pasando", ["conversaciones", "resultados", "propuestas", "uso"]],
+      ["Cómo trabajan juntos", ["entre-agentes", "rutinas", "memoria"]],
+      ["Tus datos", ["mudanza", "respaldo"]],
+      ["Olivaw", ["cerebro", "telefono", "hq", "version"]]
+    ]
+  };
+  // Words people actually type, beyond the label: what the page is ABOUT.
+  var SEC_KEYS = {
+    home: "nombre foto cara pausar reanudar eliminar borrar reconfigurar equipo estado",
+    "estado-canales": "telegram bot token conectado reconectar desconectado canal whatsapp",
+    whatsapp: "numero numeros qr linea telefono vincular",
+    grupos: "telegram grupo grupos etiquetar etiqueta mencion arroba botfather privacidad " +
+            "permisos personas bloquear",
+    canales: "correo email gmail google calendar slack webhook smtp",
+    hablar: "chat escribir conversar pantalla",
+    habilidades: "navegador chrome imagenes fotos mcp conectores herramientas skills",
+    llaves: "contrasena contrasenas password claves boveda login sitios",
+    tareas: "cron programadas horario rutinas avisos",
+    conexiones: "otros agentes intercom preguntar",
+    gasto: "tokens limite limites sesion costo contexto agrupar mensajes",
+    recuerdos: "historial memoria hilo retomar",
+    "entre-agentes": "mapa equipos permisos quien habla",
+    rutinas: "noche semanal dormir sueno memoria resumen",
+    conversaciones: "pendientes bandeja nuevas recientes",
+    resultados: "rutinas salidas comparar historial",
+    propuestas: "sugerencias aprobar ideas",
+    uso: "estadisticas tokens mensajes trabajo",
+    memoria: "obsidian notas boveda",
+    mudanza: "exportar importar usb copia carpeta mover",
+    respaldo: "github backup nube",
+    hq: "soporte ayuda informe reparaciones permisos",
+    cerebro: "claude codex modelo login sesion motor hermes",
+    telefono: "movil celular android app emparejar",
+    version: "actualizar actualizacion update"
+  };
+
+  // [[title, [sections…]], …] for one half of the menu, in table order, leftovers last.
+  function secGroups(scope) {
+    var pick = scope === "agent" ? isAgentSec : isTeamSec;
+    var mine = CONSOLE.filter(function (x) { return pick(x) && x.id !== "home"; });
+    var byId = {}, used = {};
+    mine.forEach(function (x) { byId[x.id] = x; });
+    var out = [];
+    (SEC_GROUPS[scope] || []).forEach(function (g) {
+      var list = g[1].filter(function (id) { return byId[id]; })
+        .map(function (id) { used[id] = 1; return byId[id]; });
+      if (list.length) out.push([g[0], list]);
+    });
+    var rest = mine.filter(function (x) { return !used[x.id]; });
+    if (rest.length) out.push(["Más", rest]);
+    return out;
+  }
+
+  function fold(s) {
+    return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  }
+
+  // Every page (and agent) whose words contain everything typed, best first: a hit in
+  // the label beats a hit in the description beats a hit in the search words.
+  function navSearch(q) {
+    var words = fold(q).split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    var hits = [];
+    CONSOLE.forEach(function (x) {
+      var lab = fold(x.label), more = fold([x.blurb, x.title, x.lead].join(" ")
+        .replace(/<[^>]+>/g, " ")), keys = fold(SEC_KEYS[x.id]);
+      var all = lab + " " + more + " " + keys, score = 0, ok = true;
+      words.forEach(function (w) {
+        if (all.indexOf(w) < 0) { ok = false; return; }
+        score += lab.indexOf(w) >= 0 ? 3 : (more.indexOf(w) >= 0 ? 2 : 1);
+      });
+      if (ok) hits.push({ sec: x, score: score });
+    });
+    allAgents().forEach(function (a) {
+      var n = fold(agentLabel(a));
+      if (words.every(function (w) { return n.indexOf(w) >= 0; }))
+        hits.push({ agent: a, score: 4 });
+    });
+    hits.sort(function (a, b) { return b.score - a.score; });
+    return hits.slice(0, 12);
+  }
 
   function goSec(id, slug) {
     if (slug) S.sel = slug;
@@ -523,13 +628,39 @@
       (a.is_default ? '<span class="tflag">principal</span>' : '') +
       '<span class="tdot ' + dotClass(a) + '" title="' + esc(stateWord(a)) + '"></span></div>';
     if (on) {
-      html += '<div class="tkids">' + CONSOLE.filter(isAgentSec).map(function (x) {
+      var kid = function (x) {
         return '<div class="tkid' + (x.id === sec.id ? " active" : "") +
           '" data-sec="' + x.id + '" tabindex="0"><span class="tico">' + x.icon +
           '</span>' + esc(x.label) + '</div>';
-      }).join("") + '</div>';
+      };
+      html += '<div class="tkids">' + kid(CONSOLE.filter(function (x) {
+        return x.id === "home"; })[0]) +
+        secGroups("agent").map(function (g) {
+          return '<div class="tkgrp">' + esc(g[0]) + '</div>' + g[1].map(kid).join("");
+        }).join("") + '</div>';
     }
     return html + '</div>';
+  }
+
+  // The search box lives outside the tree (index.html), so redrawing the tree on every
+  // key never takes the cursor away from it.
+  var NAVQ = { q: "" };
+  function navClear() {
+    NAVQ.q = "";
+    var i = el("navSearch"); if (i) i.value = "";
+  }
+  function wireNavSearch() {
+    var i = el("navSearch");
+    if (!i || i._wired) return;
+    i._wired = true;
+    i.oninput = function () { NAVQ.q = i.value.trim(); renderTree(); };
+    i.onkeydown = function (e) {
+      if (e.key === "Escape") { navClear(); renderTree(); }
+      if (e.key === "Enter") {
+        var first = document.querySelector("#navTree .tkid.first");
+        if (first) first.click();
+      }
+    };
   }
 
   function renderTree() {
@@ -542,15 +673,35 @@
         '" data-sec="' + x.id + '" tabindex="0"><span class="tico">' + x.icon + '</span>' +
         esc(x.label) + '</div>';
     }).join("");
-    if (S.nav === "equipo") {
-      html += '<div class="tree-h">De todo el equipo</div>';
+    if (NAVQ.q) {
+      var hits = navSearch(NAVQ.q);
+      html += '<div class="tree-h">Resultados</div>';
+      html += hits.length ? hits.map(function (h, i) {
+        if (h.agent) {
+          return '<div class="tkid flat' + (i === 0 ? " first" : "") + '" data-agent="' +
+            esc(h.agent.slug) + '" tabindex="0">' + avatarHtml(h.agent, "av-sm") +
+            '<span class="grow">' + esc(agentLabel(h.agent)) +
+            '<span class="tkwhere">Agente</span></span></div>';
+        }
+        var where = isAgentSec(h.sec) ? "De " + agentLabel(cur)
+          : (h.sec.scope === "dash" ? "Panel" : "Todo el equipo");
+        return '<div class="tkid flat' + (i === 0 ? " first" : "") + '" data-sec="' +
+          h.sec.id + '" tabindex="0"><span class="tico">' + h.sec.icon + '</span>' +
+          '<span class="grow">' + esc(h.sec.label) + '<span class="tkwhere">' +
+          esc(where) + '</span></span></div>';
+      }).join("") : '<div class="muted small" style="padding:6px 10px">Nada con eso. ' +
+        'Prueba otra palabra: «telegram», «correo», «respaldo»…</div>';
+    } else if (S.nav === "equipo") {
       // "not an agent section" would now also catch the dashboard, which already has its
       // own entry above. Team sections are the ones that are neither.
-      html += CONSOLE.filter(isTeamSec).map(function (x) {
-        return '<div class="tkid flat' + (x.id === sec.id ? " active" : "") +
-          '" data-sec="' + x.id + '" tabindex="0"><span class="tico">' + x.icon + '</span>' +
-          esc(x.label) + '</div>';
-      }).join("");
+      secGroups("team").forEach(function (g) {
+        html += '<div class="tree-h">' + esc(g[0]) + '</div>';
+        html += g[1].map(function (x) {
+          return '<div class="tkid flat' + (x.id === sec.id ? " active" : "") +
+            '" data-sec="' + x.id + '" tabindex="0"><span class="tico">' + x.icon +
+            '</span>' + esc(x.label) + '</div>';
+        }).join("");
+      });
     } else {
       html += '<div class="tree-h">Tus agentes</div>';
       allAgents().forEach(function (a) { html += treeAgentRow(a, cur, sec); });
@@ -566,14 +717,16 @@
     }
     Array.prototype.forEach.call(t.querySelectorAll("[data-agent]"), function (n) {
       act(n, function () {
+        navClear();
         // Keep the section when switching agents: comparing the same panel across two
         // agents is one click, not four.
         goSec(isAgentSec(curSec()) ? curSec().id : "home", n.getAttribute("data-agent"));
       });
     });
     Array.prototype.forEach.call(t.querySelectorAll("[data-sec]"), function (n) {
-      act(n, function () { goSec(n.getAttribute("data-sec")); });
+      act(n, function () { navClear(); goSec(n.getAttribute("data-sec")); });
     });
+    wireNavSearch();
     var nb = el("treeNew");
     if (nb) act(nb, function () {
       resetAgentFields();
@@ -637,21 +790,22 @@
       actions += ' <button class="btn btn-soft btn-sm" data-act="reset" data-slug="' + esc(a.slug) +
         '" style="color:var(--err)">Eliminar</button>';
     }
-    var grid = CONSOLE.filter(function (x) { return isAgentSec(x) && x.id !== "home"; })
-      .map(function (x) {
-        return '<div class="seccard" data-sec="' + x.id + '" tabindex="0">' +
-          '<span class="secico">' + x.icon + '</span>' +
-          '<b>' + esc(x.label) + '</b>' +
-          '<span class="muted small">' + esc(x.blurb || "") + '</span></div>';
-      }).join("");
+    var grid = secGroups("agent").map(function (g) {
+      return '<h3 class="secgrp">' + esc(g[0]) + '</h3><div class="secgrid">' +
+        g[1].map(function (x) {
+          return '<div class="seccard" data-sec="' + x.id + '" tabindex="0">' +
+            '<span class="secico">' + x.icon + '</span>' +
+            '<b>' + esc(x.label) + '</b>' +
+            '<span class="muted small">' + esc(x.blurb || "") + '</span></div>';
+        }).join("") + '</div>';
+    }).join("");
 
     return profileHead(a) + faceBox(a) + nameBox(a) + warn +
       '<div class="card pad"><ul class="filelist">' + facts + '</ul>' +
       '<div class="row" style="margin-top:12px">' + actions + '</div>' +
       '<span class="pill" data-pill="' + esc(a.slug) + '" style="display:none;margin-top:8px"></span></div>' +
       connCard() +
-      '<h2>¿Qué quieres ajustar de ' + esc(agentLabel(a)) + '?</h2>' +
-      '<div class="secgrid">' + grid + '</div>';
+      '<h2>¿Qué quieres ajustar de ' + esc(agentLabel(a)) + '?</h2>' + grid;
   }
 
   // ── how the agent is reachable, always on screen ─────────────────────────────
@@ -8555,7 +8709,11 @@
           want = (want === "channels") ? "canales" : "home";
         }
         var isSec = CONSOLE.some(function (x) { return x.id === want; });
-        if (isSec && hasAnyAgent()) { S.view = "console"; S.sec = want; }
+        if (isSec && hasAnyAgent()) {
+          S.view = "console"; S.sec = want;
+          // …and the sidebar half it lives in, or a team page opens under the agents list.
+          S.nav = navOf(curSec());
+        }
         else {
           var idx = STEPS.map(function (x) { return x.id; }).indexOf(want);
           if (idx >= 0) { S.view = "setup"; S.step = idx; S._max = Math.max(S._max || 0, idx); }

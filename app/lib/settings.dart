@@ -26,6 +26,7 @@ import 'loading.dart';
 import 'native.dart';
 import 'strings.dart';
 import 'theme.dart';
+import 'tg_groups.dart';
 
 class AgentSettings extends StatefulWidget {
   const AgentSettings({
@@ -610,6 +611,26 @@ class _AgentSettingsState extends State<AgentSettings> {
                     : tr('La ventana de conversación de la computadora.'),
                 style: TextStyle(fontSize: 11, color: context.c.muted),
               ),
+            ),
+            // Groups are a third place people talk to it, so they sit with the other
+            // two rather than in a menu of their own.
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.groups_outlined),
+              title: Text(tr('Grupos de Telegram')),
+              subtitle: Text(
+                tr('Lee el grupo y contesta solo si lo etiquetan.'),
+                style: TextStyle(fontSize: 11, color: context.c.muted),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => TgGroupsScreen(
+                  link: widget.link,
+                  body: _profileBody,
+                  agentName: widget.name,
+                  canEdit: widget.canEdit,
+                ),
+              )),
             ),
             if (!widget.canEdit)
               Padding(
